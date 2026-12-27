@@ -1,0 +1,15 @@
+[
+ {
+  "plik": "bmw-e46-coupe-lampa-lewa.json"
+ },
+ {
+  "lustro": "bmw-e46-coupe-lampa-lewa",
+  "id": "bmw-e46-coupe-lampa-prawa",
+  "miejsce": "Lampa prawa (lustro lewej)",
+  "sprawdzone": false,
+  "opis": "Odbicie lewej strony. Prawa strona auta nie była skanowana, więc najpierw wydrukuj przymiarkę."
+ },
+ {
+  "plik": "uniwersalne.json"
+ }
+]
