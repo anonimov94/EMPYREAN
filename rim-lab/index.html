@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090b10">
+  <title>RIM LAB · EMPYREAN Motorsport Lab</title>
+  <link rel="icon" href="../symbol.svg">
+  <link rel="stylesheet" href="lab.css?v=b53dd463a97b">
+</head>
+<body>
+  <header>
+    <button class="brand plain" data-action="info" aria-label="O Studio">
+      <img src="../symbol.svg" alt="" width="45" height="45">
+      <span>EMPYREAN<small>MOTORSPORT LAB</small></span>
+    </button>
+    <div class="project">
+      <button class="plain" id="projectName" data-action="rename" title="Zmień nazwę projektu"><span>Prototyp 01</span><i data-icon="pen"></i></button>
+      <span id="storage" class="micro" role="status"></span>
+    </div>
+    <div class="spacer"></div>
+    <button class="plain icon" data-action="undo" aria-label="Cofnij" title="Cofnij (Ctrl+Z)"><i data-icon="undo"></i></button>
+    <button class="plain icon" data-action="redo" aria-label="Ponów" title="Ponów (Ctrl+Y)"><i data-icon="redo"></i></button>
+    <b class="rule"></b>
+    <button class="plain" data-action="import" aria-label="Wczytaj"><i data-icon="folder"></i><span>Wczytaj</span></button>
+    <button data-action="save" aria-label="Zapisz projekt"><i data-icon="save"></i><span>Zapisz projekt</span></button>
+  </header>
+  <nav aria-label="Moduły i narzędzia">
+    <button class="tab" data-mode="rim"><i data-icon="rim"></i>RIM LAB</button>
+    <button class="tab" data-mode="flux"><i data-icon="flux"></i>FLUX</button>
+    <div class="spacer"></div>
+    <button class="plain" data-action="report" aria-label="Raport"><i data-icon="doc"></i><span>Raport</span></button>
+    <button class="gold" data-action="export"><i data-icon="download"></i>Eksportuj</button>
+  </nav>
+  <main>
+    <aside class="settings panel" aria-label="Parametry modelu" tabindex="0">
+      <div class="heading">
+        <h2>Parametry</h2>
+        <div class="segment" id="variants" aria-label="Edytowany wariant" role="group">
+          <button data-variant="A" aria-label="Edytuj wariant A">A</button>
+          <button data-variant="B" aria-label="Edytuj wariant B">B</button>
+        </div>
+      </div>
+      <div id="wheelMenu" hidden></div>
+      <div id="fields"></div>
+      <div id="wheelPanel" hidden></div>
+      <div class="actionRow">
+        <button id="copyTo" class="plain" data-action="copy"></button>
+        <button class="plain" data-action="reset" title="Przywróć ustawienia wariantu"><i data-icon="reset"></i>Reset</button>
+      </div>
+      <p class="error" id="invalid" role="alert"></p>
+    </aside>
+    <section class="center">
+      <section id="stage" aria-label="Obracany podgląd modelu">
+        <div class="hud">
+          <div class="modelName"><span class="overline" id="modelId"></span><h1 id="summary"></h1></div>
+          <div class="overlays">
+            <button data-action="tyre" aria-pressed="false" title="Pokaż oponę"><i data-icon="tyre"></i>Opona</button>
+            <button data-action="wall" hidden title="Profil grubości ścianki i współrzędne pomiaru"><i data-icon="wall"></i>Ścianka</button>
+            <button data-action="expand" class="icon" aria-label="Powiększ widok" title="Powiększ widok"><i data-icon="expand"></i></button>
+          </div>
+        </div>
+        <div id="scenes">
+          <div class="scene"><canvas id="model" tabindex="0" aria-label="Makieta 3D. Obracaj przeciągając lub strzałkami. Powiększ klawiszami plus i minus."></canvas><span>A</span></div>
+          <div class="scene"><canvas id="second" aria-label="Makieta B"></canvas><span>B</span></div>
+        </div>
+        <div class="tools">
+          <div class="segment views" aria-label="Widok modelu" role="group">
+            <button data-view="3d">3D</button>
+            <button data-view="front">Przód</button>
+            <button data-view="side">Bok</button>
+            <button data-action="split" aria-label="Pokaż oba warianty" title="Pokaż oba warianty"><i data-icon="split"></i>A/B</button>
+          </div>
+          <div class="segment zoom">
+            <button data-action="minus" aria-label="Oddal">−</button>
+            <button data-action="home" id="zoom" title="Przywróć kamerę">100%</button>
+            <button data-action="plus" aria-label="Przybliż">+</button>
+          </div>
+        </div>
+      </section>
+      <section class="library">
+        <div class="subHead">
+          <h3 id="presetTitle">Wzory obręczy</h3>
+          <span id="presetInfo" class="micro"></span>
+          <button type="button" class="small" id="browse" hidden>Biblioteka</button>
+        </div>
+        <div id="presets"></div>
+      </section>
+    </section>
+    <aside class="results panel" aria-label="Porównanie wariantów" tabindex="0">
+      <div class="heading">
+        <h2>Porównanie</h2>
+        <button class="plain small" data-action="swap" title="Zamień warianty"><i data-icon="swap"></i>Zamień A/B</button>
+      </div>
+      <div class="keyResults" id="keyResults"></div>
+      <div class="diagram">
+        <div class="subHead"><h3 id="chartTitle"></h3><span class="legend"><b>A</b><b>B</b></span></div>
+        <div id="chart"></div>
+        <p id="chartNote"></p>
+      </div>
+      <div class="data">
+        <div class="subHead"><h3>Wyniki obliczeń</h3><span class="evidence">E1</span></div>
+        <div id="table"></div>
+      </div>
+      <div class="limits">
+        <div class="subHead"><h3 id="source"></h3><span class="evidence">E0</span></div>
+        <p id="wallCheck" role="status" hidden></p>
+        <p id="approx" hidden></p>
+        <p id="warning"></p>
+        <button class="inline" data-action="creator" id="creator"></button>
+      </div>
+    </aside>
+  </main>
+  <footer>
+    <span><i data-icon="cube"></i> STUDIO <b>/</b> 0.1</span>
+    <span id="status" role="status"></span>
+    <div class="spacer"></div>
+    <button class="plain small" data-action="info"><i data-icon="help"></i>Jak korzystać</button>
+  </footer>
+  <dialog id="modal" aria-labelledby="modalHeading">
+    <div class="heading"><h2 id="modalHeading"></h2><button class="plain icon" data-action="close" aria-label="Zamknij"><i data-icon="close"></i></button></div>
+    <div id="body"></div>
+    <p id="dialogError" class="error" role="alert"></p>
+  </dialog>
+  <div id="flash" role="status"></div>
+  <noscript>Włącz JavaScript, aby uruchomić edytor 3D.</noscript>
+  <script src="lab.js?v=a21c4c37f907"></script>
+</body>
+</html>
