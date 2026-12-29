@@ -342,7 +342,7 @@ dialog .heading{margin-bottom:15px}
 .rimGrid span{font-size:12px}
 .rimGrid small{font-size:10px;color:var(--dim);margin-top:auto}
 .wmThumb,.rimGrid canvas{width:100%;aspect-ratio:1;display:block}
-.wmThumb{background-image:url(thumbs.webp?v=4af572c9f9fd);background-size:1100% 1000%;background-repeat:no-repeat}
+.wmThumb{background-image:url(thumbs.webp?v=5c45b6665a4e);background-size:1100% 1000%;background-repeat:no-repeat}
 @media(max-width:720px){
  #modal.gallery{padding:14px}
  .rimFilters{grid-template-columns:1fr 1fr}

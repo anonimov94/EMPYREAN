@@ -3820,34 +3820,75 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     return bytes;
   }
 
-  // Split normals at material seams. STL uses the original welded vertices.
+  // Smooth only across a shared edge of the same material below the crease
+  // angle. Keep the welded positions and faces untouched for STL and depth.
   function prepare(model) {
     const { positions: v, indices: f, materials } = model;
-    const count = v.length / 3, lookup = new Uint32Array(16 * count);
-    const corners = new Uint32Array(f.length), groups = [];
-    for (let i = 0; i < f.length; i++) {
-      const key = materials[Math.floor(i/3)] * count + f[i];
-      if (!lookup[key]) lookup[key] = groups.push(key);
-      corners[i] = lookup[key] - 1;
+    const crease = Math.cos(35*PI/180);
+    const face = new Float32Array(f.length), weight = new Float32Array(f.length);
+    const head = new Int32Array(v.length/3).fill(-1), link = new Int32Array(f.length);
+    const parent = new Uint32Array(f.length);
+    const next = i => i%3 === 2 ? i-2 : i+1;
+    function find(i) {
+      while (i !== parent[i]) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+      }
+      return i;
     }
-    const normals = new Float32Array(groups.length * 3);
     for (let i = 0; i < f.length; i += 3) {
       const a = 3*f[i], b = 3*f[i+1], c = 3*f[i+2];
       const u = v[b]-v[a], w = v[b+1]-v[a+1], h = v[b+2]-v[a+2];
       const x = v[c]-v[a], y = v[c+1]-v[a+1], z = v[c+2]-v[a+2];
       const nx = w*z - h*y, ny = h*x - u*z, nz = u*y - w*x;
-      const inv = 1 / (Math.sqrt(nx*nx + ny*ny + nz*nz) || 1);
-      for (let j = 0; j < 3; j++) {
-        const k = corners[i+j]*3;
-        normals[k] += nx*inv; normals[k+1] += ny*inv; normals[k+2] += nz*inv;
+      const area = Math.sqrt(nx*nx + ny*ny + nz*nz);
+      const inv = 1/(area || 1);
+      face[i] = nx*inv; face[i+1] = ny*inv; face[i+2] = nz*inv;
+      // Corner angles keep a long diagonal or a fan of skinny triangles
+      // from pulling the normal toward the more densely triangulated side.
+      const dot = u*x + w*y + h*z;
+      weight[i]   = Math.atan2(area, dot);
+      weight[i+1] = Math.atan2(area, u*u + w*w + h*h - dot);
+      weight[i+2] = Math.atan2(area, x*x + y*y + z*z - dot);
+      parent[i] = i; parent[i+1] = i+1; parent[i+2] = i+2;
+      for (let j = i; j < i+3; j++) {
+        const k = next(j);
+        // Link both endpoints only when the opposite half-edge is smooth.
+        for (let e = head[f[k]]; e !== -1; e = link[e]) {
+          if (f[next(e)] !== f[j]) continue;
+          const t = e - e%3;
+          if (materials[t/3] === materials[i/3] &&
+              face[t]*face[i]+face[t+1]*face[i+1]+face[t+2]*face[i+2] > crease) {
+            parent[find(j)] = find(next(e));
+            parent[find(k)] = find(e);
+          }
+          break;
+        }
+        link[j] = head[f[j]];
+        head[f[j]] = j;
       }
     }
+    // Reuse the edge table for dense normal indices once adjacency is complete.
+    link.fill(-1);
+    let count = 0;
+    for (let i = 0; i < f.length; i++) {
+      const root = find(i);
+      if (link[root] < 0) link[root] = count++;
+    }
+    const normals = new Float32Array(3*count), corners = new Uint32Array(f.length);
+    for (let i = 0; i < f.length; i++) {
+      const j = i-i%3, k = 3*link[find(i)];
+      corners[i] = k;
+      normals[k] += weight[i]*face[j];
+      normals[k+1] += weight[i]*face[j+1];
+      normals[k+2] += weight[i]*face[j+2];
+    }
     for (let i = 0; i < normals.length; i += 3) {
-      const norm = Math.hypot(normals[i], normals[i+1], normals[i+2]) || 1;
+      const norm = Math.sqrt(normals[i]**2 + normals[i+1]**2 + normals[i+2]**2) || 1;
       normals[i] /= norm; normals[i+1] /= norm; normals[i+2] /= norm;
     }
-    return { ...model, normals, groups, corners,
-      screen: new Float32Array(v.length), colors: new Float32Array(normals.length) };
+    return { ...model, normals, corners,
+      screen: new Float32Array(v.length), rotated: new Float32Array(normals.length) };
   }
 
   const surfaces = [
@@ -3868,6 +3909,22 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     return palette;
   }
   const strip = (v, width) => 1 / (1 + v*v*width);
+  // Roll off overlapping light strips to preserve detail on bright alloys.
+  const highlight = v => v <= 205 ? v : 255 - 2500/(v-155);
+  // Phong shading: reflections depend on the surface normal and position
+  // at this pixel, never on where the triangulator placed a diagonal.
+  function shadeMetal(pixels,off,metal,glint,nx,ny,nz,x,y) {
+    const rx = 2*nx*nz + 0.39*x, ry = 2*ny*nz + 0.48*y;
+    const keyLight = Math.max(0, -nx*0.52 + ny*0.66 + nz*0.54);
+    const top = strip(ry - 0.34 + 0.28*rx, 68);
+    const left = strip(rx + 0.72 - 0.23*ry, 310);
+    const blue = strip(rx + 0.50 + 0.34*ry, 92);
+    const edge = strip(rx - 0.81 + 0.15*ry, 170);
+    const shade = 0.18 + 0.44*keyLight + 0.11*nz + 0.06*y + 0.56*top + 0.54*left + 0.60*edge;
+    pixels[off]   = highlight(metal[0]*shade + glint*(11*blue + 39*edge));
+    pixels[off+1] = highlight(metal[1]*shade + glint*(29*blue + 22*edge));
+    pixels[off+2] = highlight(metal[2]*shade + glint*(57*blue +  9*edge));
+  }
   const cache = new WeakMap();
   // Rasterize the original SVG once. Sample it in disc space so the print
   // follows the face when rotated, behind the actual rivets and vanes.
@@ -3903,10 +3960,14 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     const key = [view.rcId,p.diameter, p.width, p.et, p.spokes, p.twist, p.dish,JSON.stringify(p.design||p.wheel),JSON.stringify(p.fan),
       withTyre ? p.tyre : '', withTyre ? p.profile : '',withTyre?JSON.stringify(p.rubber):''].join('/');
     let c = cache.get(canvas);
-    if (!c || c.image.width !== w || c.image.height !== h) {
-      const ctx = canvas.getContext('2d');
-      c = { ctx, image: ctx.createImageData(w,h), depth: new Float32Array(w*h) };
+    if (!c) {
+      c = { ctx: canvas.getContext('2d') };
       cache.set(canvas, c);
+    }
+    // Changing preview resolution needs new buffers, not new geometry.
+    if (c.image?.width !== w || c.image.height !== h) {
+      c.image = c.ctx.createImageData(w,h);
+      c.depth = new Float32Array(w*h);
     }
     c.view={...view};
     if (c.key !== key) {
@@ -3921,7 +3982,7 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
       c.key = key;
       decal(c,canvas,p);
     }
-    const { positions: v, indices, normals, groups, corners, screen, colors } = c.geometry;
+    const { positions: v, indices, normals, corners, screen, rotated, materials } = c.geometry;
     const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (let i = 0; i < v.length; i += 3) {
@@ -3937,38 +3998,15 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
       for(const k of ['tf_kolor_tarczy','tf_kolor_lop','tf_kolor_nit'])
         palette.push(o[k].slice(1).match(/../g).map(x=>parseInt(x,16)));
     }
-    const count = v.length/3;
-    for (let i = 0; i < groups.length; i++) {
-      const j = 3*i, at = (groups[i] % count)*3, material = Math.floor(groups[i] / count);
+    for (let j = 0; j < normals.length; j += 3) {
       const z = cy*normals[j+2] - sy*normals[j];
-      const nx = cy*normals[j] + sy*normals[j+2], ny = cp*normals[j+1] - sp*z;
-      const nz = Math.max(0, sp*normals[j+1] + cp*z);
-      const x = screen[at]/radius, y = screen[at+1]/radius;
-      if (material >= SIDE && material<=MOULD) {
-        // Matte rubber with a broad cool rim light. No metallic strip reflections.
-        const rubber=surfaces[material];
-        const light=Math.max(0, -nx*0.46 + ny*0.74 + nz*0.49);
-        const contour=Math.max(0, 0.88*nx + 0.47*ny - 0.38*nz);
-        const shade=0.51+0.58*light+0.42*contour+0.24*(1-nz)**3+0.10*screen[at+1]/(m.diameter/2);
-        colors[j]=rubber[0]*shade;
-        colors[j+1]=rubber[1]*shade;
-        colors[j+2]=rubber[2]*shade;
-        continue;
-      }
-      const rx = 2*nx*nz + 0.39*x, ry = 2*ny*nz + 0.48*y;
-      const keyLight = Math.max(0, -nx*0.52 + ny*0.66 + nz*0.54);
-      const top = strip(ry - 0.34 + 0.28*rx, 68);
-      const left = strip(rx + 0.72 - 0.23*ry, 310);
-      const blue = strip(rx + 0.50 + 0.34*ry, 92);
-      const edge = strip(rx - 0.81 + 0.15*ry, 170);
-      const shade = 0.18 + 0.44*keyLight + 0.11*nz + 0.06*y + 0.56*top + 0.54*left + 0.60*edge;
-      const metal = palette[material], glint = material === BLACK ? 0.18 : material === GOLD ? 0.08 : 1;
-      colors[j]   = Math.min(255, metal[0]*shade + glint*(11*blue + 39*edge));
-      colors[j+1] = Math.min(255, metal[1]*shade + glint*(29*blue + 22*edge));
-      colors[j+2] = Math.min(255, metal[2]*shade + glint*(57*blue +  9*edge));
+      rotated[j] = cy*normals[j] + sy*normals[j+2];
+      rotated[j+1] = cp*normals[j+1] - sp*z;
+      rotated[j+2] = sp*normals[j+1] + cp*z;
     }
     const scale = 0.92 * Math.min(w/(x1-x0), h/(y1-y0)) * zoom;
     const tx = w/2 - scale*(x0+x1)/2, ty = h/2 + scale*(y0+y1)/2;
+    const invRadius = 1/(scale*radius), invTyre = withTyre ? 2/(scale*m.diameter) : 0;
     for (let j = 0; j < screen.length; j += 3) {
       screen[j] = tx + scale*screen[j];
       screen[j+1] = ty - scale*screen[j+1];
@@ -3987,8 +4025,11 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
       const l = Math.max(0, Math.floor(Math.min(ax,bx,dx))), r = Math.min(w-1, Math.floor(Math.max(ax,bx,dx)));
       const t = Math.max(0, Math.floor(Math.min(ay,by,dy))), s = Math.min(h-1, Math.floor(Math.max(ay,by,dy)));
       const du = (dy-ay)/det, dv = (ay-by)/det, dz1 = screen[b+2]-az, dz2 = screen[d+2]-az;
-      const ca = corners[i]*3, cb = corners[i+1]*3, cd = corners[i+2]*3;
-      const textured=fan?.pixels && c.geometry.materials[i/3]===13 &&
+      const ca = corners[i], cb = corners[i+1], cd = corners[i+2];
+      const material = materials[i/3], base = palette[material];
+      const rubber = material >= SIDE && material <= MOULD;
+      const glint = material === BLACK ? 0.18 : material === GOLD ? 0.08 : 1;
+      const textured=fan?.pixels && material===13 &&
         normals[ca+2]+normals[cb+2]+normals[cd+2]>1;
       for (let y = t; y <= s; y++) {
         let u = (l+0.5-ax)*du + (y+0.5-ay)*(ax-dx)/det;
@@ -4000,9 +4041,21 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
           if (z <= depth[id]) continue;
           depth[id] = z;
           const f = 1-u-q, off = id*4;
-          pixels[off] = colors[ca]*f + colors[cb]*u + colors[cd]*q;
-          pixels[off+1] = colors[ca+1]*f + colors[cb+1]*u + colors[cd+1]*q;
-          pixels[off+2] = colors[ca+2]*f + colors[cb+2]*u + colors[cd+2]*q;
+          let nx = rotated[ca]*f + rotated[cb]*u + rotated[cd]*q;
+          let ny = rotated[ca+1]*f + rotated[cb+1]*u + rotated[cd+1]*q;
+          let nz = rotated[ca+2]*f + rotated[cb+2]*u + rotated[cd+2]*q;
+          const inv = 1/Math.sqrt(Math.max(1e-16,nx*nx + ny*ny + nz*nz));
+          nx *= inv; ny *= inv; nz = Math.max(0,nz*inv);
+          if (rubber) {
+            const light = Math.max(0, -nx*0.46 + ny*0.74 + nz*0.49);
+            const contour = Math.max(0, 0.88*nx + 0.47*ny - 0.38*nz);
+            const shade = 0.51+0.58*light+0.42*contour+0.24*(1-nz)**3+0.10*(ty-y-0.5)*invTyre;
+            pixels[off] = base[0]*shade;
+            pixels[off+1] = base[1]*shade;
+            pixels[off+2] = base[2]*shade;
+          } else {
+            shadeMetal(pixels,off,base,glint,nx,ny,nz,(x+0.5-tx)*invRadius,(ty-y-0.5)*invRadius);
+          }
           if(textured) {
             const X=Math.floor(fan.size/2+fan.scale*(v[a]*f+v[b]*u+v[d]*q));
             const Y=Math.floor(fan.size/2-fan.scale*(v[a+1]*f+v[b+1]*u+v[d+1]*q));
@@ -5656,10 +5709,12 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     if (old!==state.active) camera('3d');
     refresh();
   }
-  const measure = (c, cap=1450) => {
+  const measure = c => {
     const r=c.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
-    const scale=Math.min(1.7,Math.max(1.25,devicePixelRatio||1),cap/Math.max(r.width,r.height));
+    const rim = state.active === 'rim', moving = rim && drag;
+    const density = moving ? 1 : Math.min(1.7,Math.max(rim ? 1.6 : 1.25,devicePixelRatio||1));
+    const scale = Math.min(density,(moving ? 820 : 1450)/Math.max(r.width,r.height));
     const w=Math.round(scale*r.width), h=Math.round(scale*r.height);
     if (c.width!==w || c.height!==h) { c.width=w;c.height=h; }
     return true;
@@ -5707,7 +5762,10 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     rotate((e.clientX-drag[0])*.009,(e.clientY-drag[1])*.009);
     drag=[e.clientX,e.clientY];
   };
-  scenes.onlostpointercapture=()=>{drag=null;};
+  scenes.onlostpointercapture=()=>{
+    drag=null;
+    if (state.active==='rim') render();
+  };
   scenes.onwheel=e=>{
     if (e.ctrlKey) return;
     e.preventDefault();zoom(e.deltaY<0?1.08:1/1.08);
