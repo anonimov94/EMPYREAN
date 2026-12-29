@@ -420,3 +420,28 @@ dialog .heading{margin-bottom:15px}
 .rcFit #fitResults{display:block}
 #fitMode,.atelierLaunch{white-space:normal;height:auto;min-height:34px}
 .atelierLaunch{margin-top:7px;color:var(--ink);background:transparent}
+#modal.sliceDialog{width:min(900px,96vw)}
+.sliceDialog #body{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start;gap:20px}
+.sliceViewer canvas{display:block;width:100%;border-radius:8px;margin-bottom:10px}
+.sliceViewer label,.sliceLegend{font-size:12px;font-variant-numeric:tabular-nums}
+.sliceBar,.sliceChoices{display:flex;align-items:center;gap:6px;margin:6px 0}
+.sliceBar button{flex:none;min-width:32px}
+#body #sliceLayer{min-width:0;padding:0;accent-color:#58defc}
+.sliceChoices button{flex:1;min-width:0;white-space:normal;height:auto;min-height:44px;font-size:12px}
+.sliceChoices [aria-pressed=true]{color:#87f1ff;background:#103845;border-color:#42cbe4}
+.sliceInfo{display:grid;gap:10px;min-width:0}
+#body .sliceInfo p{margin:0;font-size:12px}
+#body #sliceStatus{color:var(--ink);font-weight:600;font-size:14px}
+.sliceLegend{display:grid;gap:6px}
+.sliceTimeline{display:flex;position:relative;height:20px;cursor:pointer}
+.sliceTimeline span{flex:1}
+.sliceTimeline:not(:empty)::after{position:absolute;content:"";top:-3px;bottom:-3px;background:white;width:2px;box-shadow:0 0 0 1px #000;left:var(--pos)}
+@media(max-width:700px){
+ #modal.sliceDialog{padding:14px}
+ .sliceDialog #body{grid-template-columns:minmax(0,1fr);gap:10px}
+ .sliceViewer canvas{max-width:320px;margin:auto}
+ .sliceInfo{display:contents}
+ .sliceChoices{grid-row:1}
+ #sliceStatus{grid-row:2}
+ .sliceTimeline{grid-row:3}
+}

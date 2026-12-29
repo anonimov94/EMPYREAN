@@ -3443,6 +3443,221 @@ if(typeof module!=='undefined')module.exports=root.RimFit;
 })(globalThis);
 
 ;
+// Fast XY wall screening on the exact RC export mesh, units in mm.
+// Self-contained so the static offline build can also run it in a worker.
+(function(root){
+'use strict';
+function analysis(){
+  function bounds(mesh){
+    const v=mesh.positions;
+    let low=Infinity,high=-Infinity,radius=0;
+    for(let i=0;i<v.length;i+=3){
+      low=Math.min(low,v[i+2]);high=Math.max(high,v[i+2]);
+      radius=Math.max(radius,Math.abs(v[i]),Math.abs(v[i+1]));
+    }
+    if(!(high>low&&radius>0&&Number.isFinite(radius+high-low)))throw Error('Nieprawidłowy zakres modelu.');
+    return {low,high,radius};
+  }
+  // One directed segment per triangle. Half-open intervals avoid counting
+  // a vertex twice at a shared edge. Surface orientation determines winding.
+  function cut(mesh,z){
+    const v=mesh.positions,t=mesh.indices,lines=[];
+    function edge(i,j){
+      const f=(z-v[i+2])/(v[j+2]-v[i+2]);
+      lines.push(v[i]+f*(v[j]-v[i]),v[i+1]+f*(v[j+1]-v[i+1]));
+    }
+    for(let i=0;i<t.length;i+=3){
+      const a=3*t[i],b=3*t[i+1],c=3*t[i+2];
+      const A=v[a+2]<=z,B=v[b+2]<=z,C=v[c+2]<=z;
+      if(A===B&&B===C)continue;
+      if(A===B){if(C){edge(c,a);edge(b,c)}else{edge(b,c);edge(c,a)}}
+      else if(B===C){if(A){edge(a,b);edge(c,a)}else{edge(c,a);edge(a,b)}}
+      else if(B){edge(b,c);edge(a,b)}else{edge(a,b);edge(b,c)}
+    }
+    return lines;
+  }
+  function section(mesh,z,d,draw=false){
+    const segments=cut(mesh,z),pitch=d/3,marks=[[],[],[]];
+    let thin=0,single=0,ok=0,min=Infinity,open=0;
+    for(let dir=0;dir<4;dir++){
+      const c=Math.cos(dir*Math.PI/4),s=Math.sin(dir*Math.PI/4),rows=new Map();
+      for(let i=0;i<segments.length;i+=4){
+        const x=segments[i],y=segments[i+1],dx=segments[i+2]-x,dy=segments[i+3]-y;
+        const u=x*c+y*s,v=y*c-x*s,du=dx*c+dy*s,dv=dy*c-dx*s;
+        if(Math.abs(dv)<1e-10)continue;
+        const end=Math.ceil(Math.max(v,v+dv)/pitch-.5),n=Math.hypot(du,dv);
+        for(let j=Math.ceil(Math.min(v,v+dv)/pitch-.5);j<end;j++){
+          const hit={u:u+du*((j+.5)*pitch-v)/dv,sign:dv>0?1:-1,nx:dv/n,ny:-du/n};
+          let row=rows.get(j);if(!row)rows.set(j,row=[]);row.push(hit);
+        }
+      }
+      for(const [j,row] of rows){
+        row.sort((a,b)=>a.u-b.u);
+        let count=0,start;
+        for(let h=0;h<row.length;h++){
+          const hit=row[h],before=count;
+          count+=hit.sign;
+          while(h+1<row.length&&row[h+1].u-hit.u<.0001)count+=row[++h].sign;
+          if(!before&&count)start=hit;
+          if(!before||count)continue;
+          // Only opposing, nearly parallel walls. Project the chord onto
+          // their normals so an oblique spoke is not artificially thicker.
+          const cos=(Math.abs(start.nx)+Math.abs(hit.nx))/2;
+          const valid=cos>.68&&start.nx*hit.nx+start.ny*hit.ny<-.82;
+          const width=(hit.u-start.u)*cos;
+          let group=0;
+          if(valid){
+            min=Math.min(min,width);
+            if(width<d-1e-5){thin++;group=2}
+            else if(width<2*d-1e-5){single++;group=1}
+            else ok++;
+          }
+          if(draw&&(dir===0||group)){
+            const v=(j+.5)*pitch;
+            marks[group].push(start.u*c-v*s,start.u*s+v*c,hit.u*c-v*s,hit.u*s+v*c);
+          }
+        }
+        if(count)open++;
+      }
+    }
+    return {thin,single,ok,min,open,marks,pitch,empty:!segments.length};
+  }
+  async function run(mesh,d,progress=()=>{},yieldTask){
+    if(d!==.4&&d!==.2)throw Error('Wybierz dyszę 0,4 lub 0,2 mm.');
+    const {low,high,radius}=bounds(mesh),height=d/2,total=Math.ceil((high-low)/height);
+    // Cap the sampling budget on oversized and highly tessellated models.
+    const n=Math.min(total,320,Math.max(16,Math.floor(60000000/(mesh.indices.length/3))));
+    const layers=[];
+    let worst=0,bad=0,weak=0,uncertain=0,score=-1,measured=0,min=Infinity;
+    for(let i=0;i<n;i++){
+      const index=n===1?0:Math.round(i*(total-1)/(n-1));
+      const z=low+index*height+Math.min(height,high-low-index*height)/2;
+      const {thin,single,ok,open,empty,min:w}=section(mesh,z,d);
+      const unknown=open>0||(!empty&&!Number.isFinite(w));
+      layers.push({index,z,thin,single,open,unknown,min:w});
+      if(thin)bad++;else if(single)weak++;
+      if(unknown||empty)uncertain++;
+      if(thin+single+ok)measured++;
+      min=Math.min(min,w);
+      const rank=thin?1e9+thin:single?1e6+single:open?1e5:Number.isFinite(w)?1/(1+w):0;
+      if(rank>score){score=rank;worst=i}
+      if(i%6===0||i===n-1){progress(i+1,n);if(yieldTask)await yieldTask()}
+    }
+    return {d,total,height,low,radius,layers,worst,bad,weak,uncertain,measured,min};
+  }
+  return {run,section,bounds};
+}
+const engine=analysis();
+engine.open=({mesh,dialog,modal,make,button})=>{
+  const box=dialog('RC · test dyszy FDM','sliceDialog');
+  const top=make('div',undefined,'sliceChoices'),status=make('p'),legend=make('div',undefined,'sliceLegend');
+  const canvas=make('canvas'),range=make('input'),label=make('label'),bar=make('div',undefined,'sliceBar');
+  const colors=['#4fcfc2','#ffc05d','#ff556b'];
+  const mm=(x,n=2)=>Number.isFinite(x)?x.toFixed(n).replace('.',','):'—';
+  let active,worker,disposed=false,busy=false,frame=0;
+  const results=new Map(),buttons=new Map();
+  canvas.width=canvas.height=840;canvas.setAttribute('aria-label','Przekrój felgi, widok od czoła');
+  range.type='range';range.min=0;range.step=1;range.id='sliceLayer';label.htmlFor=range.id;
+  status.setAttribute('role','status');status.id='sliceStatus';
+  const prev=button('−',()=>move(-1)),next=button('+',()=>move(1)),worst=button('Najgorsza warstwa',()=>show(active.worst));
+  prev.setAttribute('aria-label','Poprzedni przekrój');next.setAttribute('aria-label','Następny przekrój');
+  bar.append(prev,range,next);
+  const viewer=make('div',undefined,'sliceViewer'),side=make('div',undefined,'sliceInfo');
+  viewer.append(canvas,label,bar,worst);
+  const detail=make('p'),timeline=make('div',undefined,'sliceTimeline');
+  const info=make('p','Oś koła pionowo, lico u góry. Bez opony. Szerokość ścieżki = średnica dyszy. Kolory pokazują zmierzone odcinki ścianek XY.');
+  const limits=make('p','Test orientacyjny E0. Pomija podpory, mosty, przyczepność i zmienną szerokość ścieżki. Może pominąć ostre końcówki i drobne elementy. Potwierdź wynik w slicerze drukarki.');
+  side.append(top,status,timeline,detail,legend,info,limits);box.append(viewer,side);
+  function move(delta){show(Math.max(0,Math.min(active.layers.length-1,Number(range.value)+delta)))}
+  function show(i){
+    const r=active,l=r.layers[i];range.value=i;prev.disabled=!i;next.disabled=i===r.layers.length-1;
+    label.textContent='Warstwa '+(l.index+1)+' / '+r.total+' · Z '+mm(l.z-r.low,3)+' mm · min. '+(l.min<.001?'<0,001':mm(l.min,3))+' mm'+(l.unknown?' · niepewna':'');
+    timeline.style.setProperty('--pos',(i+.5)*100/r.layers.length+'%');
+    cancelAnimationFrame(frame);
+    frame=requestAnimationFrame(()=>{
+      if(disposed)return;
+      const {marks,pitch}=engine.section(mesh,l.z,r.d,true);
+      const ctx=canvas.getContext('2d'),scale=395/r.radius;
+      ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#080e17';ctx.fillRect(0,0,840,840);
+      ctx.translate(420,420);ctx.scale(scale,-scale);
+      for(let group=0;group<3;group++){
+        const a=marks[group];ctx.lineWidth=Math.max(1/scale,pitch*1.15);
+        ctx.strokeStyle=colors[group];ctx.beginPath();
+        for(let j=0;j<a.length;j+=4){ctx.moveTo(a[j],a[j+1]);ctx.lineTo(a[j+2],a[j+3])}
+        ctx.stroke();
+        if(group===2){
+          ctx.lineWidth=1.6/scale;const seen=new Set();
+          for(let j=0;j<a.length;j+=4){
+            const x=(a[j]+a[j+2])/2,y=(a[j+1]+a[j+3])/2,key=Math.round(x*scale/36)+','+Math.round(y*scale/36);
+            if(seen.has(key))continue;seen.add(key);ctx.beginPath();ctx.arc(x,y,13/scale,0,2*Math.PI);ctx.stroke();
+          }
+        }
+      }
+    });
+  }
+  function display(r){
+    active=r;const d=r.d,n=r.layers.length;
+    for(const [size,b] of buttons){
+      const a=results.get(size);
+      b.disabled=false;b.setAttribute('aria-pressed',String(d===size));
+      b.textContent=mm(size,1)+' mm'+(a?' · '+a.bad+'/'+a.layers.length+' cienkich':' · przelicz');
+    }
+    const coarse=results.get(.4);
+    let verdict=!r.measured?'Brak miarodajnych przekrojów.':
+      r.bad?(d===.4?'Ryzyko utraty detali. Sprawdź 0,2 mm.':'Także przy 0,2 mm są za cienkie miejsca. Sprawdź czerwone odcinki.'):
+      r.uncertain?'Część przekrojów jest niejednoznaczna. Sprawdź siatkę.':
+      d===.2&&coarse?.bad?'Dla 0,2 mm nie wykryto już ścianek poniżej jednej ścieżki.':
+      'Dla '+mm(d,1)+' mm nie wykryto ścianek poniżej jednej ścieżki.';
+    if(r.weak&&!r.bad)verdict+=' Miejscami mieści się tylko jedna ścieżka.';
+    if(!r.bad&&!r.uncertain&&d===.4)verdict='Zacznij od 0,4 mm. '+(r.weak?'Miejscami mieści się tylko jedna ścieżka.':'W badanych miejscach mieszczą się co najmniej dwie ścieżki.');
+    if(d===.2&&r.bad&&coarse?.bad)verdict+=' Rozważ pogrubienie detali.';
+    status.textContent=verdict;
+    detail.textContent='Wysokość warstwy '+mm(r.height)+' mm · zbadano '+n+' z '+r.total+'. Za cienkie miejsca w '+r.bad+' warstwach. Jedna ścieżka w '+r.weak+' pozostałych. Niepewne lub puste przekroje — '+r.uncertain+'.';
+    timeline.replaceChildren(...r.layers.map(l=>{
+      const t=make('span');t.style.background=l.thin?colors[2]:l.unknown?'#aab2c2':colors[l.single?1:0];return t;
+    }));
+    legend.replaceChildren(...['Przekrój bazowy','1 ścieżka · '+mm(d,1)+' do < '+mm(2*d,1)+' mm','Za cienko · < '+mm(d,1)+' mm'].map((v,i)=>{
+      const t=make('span',v);t.style.color=colors[i];return t;
+    }));
+    range.max=n-1;viewer.hidden=false;show(r.worst);
+  }
+  function stop(){worker?.terminate();worker=null}
+  function test(d){
+    if(busy||disposed)return;
+    if(results.has(d))return display(results.get(d));
+    busy=true;for(const b of buttons.values())b.disabled=true;
+    const progress=(i,n)=>{status.textContent='Dysza '+mm(d,1)+' mm · obliczanie przekrojów '+i+' / '+n};
+    const done=r=>{stop();busy=false;if(!disposed){results.set(d,r);display(r)}};
+    const fail=e=>{stop();busy=false;if(disposed)return;status.textContent=e.message;for(const b of buttons.values())b.disabled=false};
+    const fallback=()=>{
+      stop();if(disposed)return;
+      engine.run(mesh,d,progress,()=>new Promise(resolve=>setTimeout(resolve,0))).then(done,fail);
+    };
+    status.textContent='Przygotowanie przekrojów…';
+    const code='const engine=('+analysis.toString()+')();onmessage=e=>engine.run(e.data.mesh,e.data.d,(i,n)=>postMessage({i,n})).then(result=>postMessage({result})).catch(err=>postMessage({error:err.message}));';
+    const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+    try{
+      worker=new Worker(url);
+      worker.onmessage=({data})=>{
+        if(data.error)fail(Error(data.error));else if(data.result)done(data.result);else progress(data.i,data.n);
+      };
+      worker.onerror=e=>{e.preventDefault();fallback()};
+      worker.postMessage({mesh:{indices:mesh.indices,positions:mesh.positions},d});
+    }catch{fallback()}finally{URL.revokeObjectURL(url)}
+  }
+  for(const d of [.4,.2]){
+    const b=button(mm(d,1)+' mm · przelicz',()=>test(d));b.dataset.nozzle=String(d);top.append(b);buttons.set(d,b);
+  }
+  range.oninput=()=>show(Number(range.value));
+  timeline.onclick=e=>{if(active)show(Math.min(active.layers.length-1,Math.max(0,Math.floor((e.clientX-timeline.getBoundingClientRect().left)*active.layers.length/timeline.clientWidth))))};
+  modal.addEventListener('close',()=>{disposed=true;stop();cancelAnimationFrame(frame)},{once:true});
+  viewer.hidden=true;test(.4);
+};
+root.RimSlice=engine;
+if(typeof module!=='undefined'&&module.exports)module.exports=engine;
+})(globalThis);
+
+;
 // RIM LAB — nominal wheel placement (E1) and a separate display mesh (E0).
 (function (root) {
   'use strict';
@@ -5246,6 +5461,8 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
       }
       panel.append(group);
     }
+    const test=button('Test dyszy · 0,4 / 0,2 mm',()=>RimSlice.open({mesh:RimFit.build(part()),dialog,modal,make,button}),'atLaunch');
+    test.id='sliceTest';panel.append(test);
     const sel=select('Rozmiar RC',RimFit.profiles.map(([name],i)=>[i,name]),q.profile,v=>set(RimFit.preset(+v)));
     sel.id='fit-profile';panel.append(sel);
     number('scale','Skala 1 :');
