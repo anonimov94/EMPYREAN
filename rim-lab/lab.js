@@ -3155,7 +3155,7 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     return Array.from({length:9},(_,i)=>[0,+(shape(p,i/8).width*100).toFixed(2),0]);
   }
   const FACE=0, EDGE=1,DARK=2,GOLD=3,SATIN=4,BLACK=5,CUT=6,LIP=12;
-  function build(p,m,{point,polar,quad,tri,join}) {
+  function build(p,m,{point,polar,quad,tri,join,rc}) {
     const d=p.design, n=p.spokes, step=turn/n, a=layout(p,m);
     const {R,H,scale:S,inner,outer,front,hub,end}=a;
     const ring=(r,z,count,phase=0)=>Array.from({length:count},(_,i)=>polar(r,phase+i*turn/count,z));
@@ -3234,7 +3234,9 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     const hubTop=loop(inner,front),hubBase=loop(inner,hub);
     const center=loop(bore,hub), throat=loop(bore,front-1.6),collar=loop(bore+1.8,front);
     join(center.v,throat.v,BLACK);join(throat.v,collar.v,GOLD);
-    if(d.lugs) {
+    if(rc){
+      bridge(collar,hubTop,FACE);bridge(center,hubBase,SATIN,true);
+    } else if(d.lugs) {
       const {top,bottom}=features(d.lugs,pi/2+d.clock*deg,d.pcd/2,d.bolt,front,hub);
       bridge(collar,top[0],FACE);bridge(top[1],hubTop,FACE);
       bridge(center,bottom[0],SATIN,true);bridge(bottom[1],hubBase,SATIN,true);
@@ -3336,38 +3338,94 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
 'use strict';
 const profiles=[
  ['Drift 1:10',10,52,26,63,5,12,5],
- ['Mini-Z 1:28',28,20,8.5,25,2,0,0],
+ ['Mini-Z 1:28',28,20,8.5,25,2,4.5,1.8],
  ['Micro 1:24',24,24,10,31,3,7,2],
  ['Crawler 1.9″',10,48.26,25,105,5,12,4],
- ['Kolekcja 1:18',18,0,0,0,2,0,0],
- ['Makieta 1:8',8,0,0,0,6,0,0],
- ['Własna skala',10,0,0,0,3,0,0]
+ ['Kolekcja 1:18',18,0,0,0,2,6,2],
+ ['Makieta 1:8',8,0,0,0,6,17,5],
+ ['Własna skala',10,0,0,0,3,12,4]
 ];
 function preset(i=0){
  const [,scale,id,width,od,shaft,hex,depth]=profiles[i];
- return {profile:i,scale,id,width,od,shaft,hex,depth,tyreGap:0,shaftGap:.1,hexGap:.15};
+ return {profile:i,scale,id,width,od,shaft,hex,depth,tyreGap:0,shaftGap:.1,hexGap:.15,
+   groove:1,slot:i===1 ? .7 : [2,4].includes(i) ? .9 : 1.6,
+   cut:i===1 ? .24 : [2,4].includes(i) ? .3 : .6,inset:i===1 ? .85 : [2,4].includes(i) ? 1 : 2};
+}
+function settings(p){
+ const q=p.rcFit;
+ return q?{...preset(q.profile),...q,...(q.groove===undefined?{groove:0}:{})}:preset();
+}
+function resize(q,scale){
+ const i=profiles.findIndex((v,j)=>j!==6&&v[1]===scale);
+ return i<0?{...q,profile:6,scale,id:0,width:0,od:0}:preset(i);
 }
 const limits={profile:[0,6],scale:[2,100],id:[0,400],width:[0,240],od:[0,600],shaft:[.3,60],hex:[0,120],depth:[0,80],tyreGap:[-2,2],shaftGap:[-1,2],hexGap:[-1,2]};
 function check(ok,msg){if(!ok)throw Error(msg)}
+function profile(r,h,q){
+ const z=h-q.inset,w=q.slot,c=Math.min(w*.2,q.cut*.5);
+ const lip=[[r,z],[r-q.cut,z-c],[r-q.cut,z-w+c],[r,z-w]];
+ return [...lip,...lip.slice().reverse().map(([r,z])=>[r,-z])];
+}
+// Replace just the cylindrical outer skin. Stitch to existing edge vertices
+// so even a groove narrower than the source triangle spacing is represented.
+function grooves(a,indices,materials,seat,D,W,q){
+ const edges=new Map(),stride=a.length/3,h=W/2;
+ let out=0;
+ for(let i=0;i<indices.length;i+=3){
+   const x=indices[i],y=indices[i+1],z=indices[i+2];
+   if(seat[x]&&seat[y]&&seat[z]){
+     for(let j=0;j<3;j++){
+       const u=indices[i+j],v=indices[i+(j+1)%3];
+       if(!edges.delete(v*stride+u))edges.set(u*stride+v,u);
+     }
+   }else{
+     materials[out/3]=materials[i/3];indices[out++]=x;indices[out++]=y;indices[out++]=z;
+   }
+ }
+ indices.length=out;materials.length=out/3;
+ const ends=[[],[]],angle=i=>Math.atan2(a[3*i+1],a[3*i]);
+ for(const i of edges.values()){
+   const z=a[3*i+2];
+   check(Math.abs(Math.abs(z)-h)<.002,'Nieregularny rant. Wybierz gładkie osadzenie.');
+   ends[z>0?0:1].push(i);
+ }
+ for(const ring of ends)ring.sort((i,j)=>angle(i)-angle(j));
+ const [top,bottom]=ends,n=top.length;
+ check(n>6&&n===bottom.length,'Nie rozpoznano obu krawędzi obręczy.');
+ let prev=top;
+ for(const [r,z] of [...profile(D/2,h,q),[0,0]]){
+   const next=r?top.map(i=>a.push(r*Math.cos(angle(i)),r*Math.sin(angle(i)),z)/3-1):bottom;
+   for(let j=0;j<n;j++){
+     const l=(j+1)%n;
+     indices.push(prev[j],next[j],next[l],prev[j],next[l],prev[l]);materials.push(12,12);
+   }
+   prev=next;
+ }
+}
+Object.assign(limits,{groove:[0,1],slot:[.1,40],cut:[.05,10],inset:[.1,60]});
 function validate(q){
- check(q&&Number.isInteger(q.profile),'Błędny profil RC');
+ check(q&&Number.isInteger(q.profile)&&profiles[q.profile],'Błędny profil RC');
+ q=settings({rcFit:q});
+ check(Number.isInteger(q.groove),'Błędny profil osadzenia.');
  for(const [key,[min,max]] of Object.entries(limits))check(Number.isFinite(q[key])&&q[key]>=min&&q[key]<=max,'Zakres '+key+' od '+min+' do '+max);
  check(q.shaft+q.shaftGap>0,'Za duży wcisk osi.');
  if(q.hex)check(q.depth>0&&q.hex+q.hexGap>q.shaft+q.shaftGap,'Sprawdź głębokość i rozmiar HEX względem osi.');
 }
 function build(p,tyre=false){
- const q=p.rcFit||preset();validate(q);
- const R=root.Rim,src=R.mesh(p),v=src.positions,f=src.indices,m=src.materials;
+ const q=settings(p);validate(q);
+ const rc={},R=root.Rim,src=R.rcMesh(p,rc),v=src.positions,f=src.indices,m=src.materials;
  const tags=new Uint8Array(v.length/3);
  // The original face, cap and fan keep their material indices and topology.
- for(let i=0;i<f.length;i++)tags[f[i]]|=m[Math.floor(i/3)]>=13?1:2;
+ for(let i=0;i<f.length;i++){
+   const mat=m[Math.floor(i/3)];tags[f[i]]|=mat>=13?1:mat===12?6:2;
+ }
  const nominal=p.diameter*12.7;
  // Find only the outward skin of the barrel. Keep the two face bevels.
  const seat=new Uint8Array(tags.length);
  for(let i=0;i<f.length;i+=3){
    if(p.wheel?m[i/3]!==12:m[i/3]>=13)continue;
    const a=f[i]*3,b=f[i+1]*3,c=f[i+2]*3;
-   const minR=nominal*(p.wheel ? .58 : .951);
+   const minR=nominal*(p.wheel ? .58 : p.design ? .995 : .951);
    if(Math.min(Math.hypot(v[a],v[a+1]),Math.hypot(v[b],v[b+1]),Math.hypot(v[c],v[c+1]))<minR)continue;
    const x=v[b]-v[a],y=v[b+1]-v[a+1],z=v[b+2]-v[a+2],u=v[c]-v[a],w=v[c+1]-v[a+1],h=v[c+2]-v[a+2];
    const nx=y*h-z*w,ny=z*u-x*h,nz=x*w-y*u;
@@ -3379,9 +3437,10 @@ function build(p,tyre=false){
  for(let j=0;j<v.length;j+=3){
    if(!(tags[j/3]&2))continue;
    const r=Math.hypot(v[j],v[j+1]);
-   if(r>.91*nominal){outer=Math.max(outer,r);H=Math.max(H,Math.abs(v[j+2]))}
+   if(r>.91*nominal&&(!p.wheel||(tags[j/3]&4))){outer=Math.max(outer,r);H=Math.max(H,Math.abs(v[j+2]))}
    if(Math.abs(v[j+2]-p.et)<.002&&r>.001)bore=Math.min(bore,r);
  }
+ if(rc.hub)bore=0;
  check(outer&&H&&Number.isFinite(bore),'Nie rozpoznano obręczy lub piasty.');
  const id=q.id||2*outer/q.scale,D=id-q.tyreGap,k=id/(2*outer),W=q.width||2*H*k;
  const od=q.od||id*1.3,shaft=q.shaft+q.shaftGap,hex=q.hex?q.hex+q.hexGap:0;
@@ -3402,7 +3461,7 @@ function build(p,tyre=false){
    // Clearance acts on the tyre interface only, never on spoke scale or ET.
    const shoulder=Math.max(0,Math.min(1,(r/outer-.85)/.15));
    let radius=fan?r*k:seat[j/3]?D/2:r*k-q.tyreGap*shoulder/2;
-   if(!fan&&r<stop&&r>0){
+   if(!rc.hub&&!fan&&r<stop&&r>0){
      const wanted=shaft/2;
      radius=r<=throat?wanted*r/throat:wanted+(r-throat)*(stop*k-wanted)/(stop-throat);
    }
@@ -3422,23 +3481,39 @@ function build(p,tyre=false){
    }
    for(let b=0;b<rows.length;b++)for(let i=0;i<n;i++){
      const l=start+b*n,u=start+((b+1)%rows.length)*n,j=(i+1)%n;
-     indices.push(l+i,u+i,u+j,l+i,u+j,l+j);materials.push(material,material);
+     const face=rows[b][3]??material;
+     indices.push(l+i,u+i,u+j,l+i,u+j,l+j);materials.push(face,face);
    }
  }
+ if(q.groove){
+   check(q.inset+q.slot<W/2&&q.cut<D*.05,'Sprawdź szerokość, odsunięcie i głębokość rowków.');
+   grooves(a,indices,materials,seat,D,W,q);
+ }
  const floor=et-Math.min(.6,D*.015);
- if(hex){
+ if(rc.hub){
+   const front=et+(rc.hub.front-p.et)*k,rad=Math.max(rc.hub.radius*k,shaft/2+.5);
+   const rows=[[shaft/2,front,0,0],[rad,front]];
+   if(hex){
+     if(rad>boss+.01)rows.push([rad,et],[boss,et]);
+     else rows[1][0]=boss;
+     rows.push([boss,floor-q.depth,0,1],[hex/2,floor-q.depth,1,2],[hex/2,floor,1,5],[shaft/2,floor]);
+   }else rows.push([rad,et],[shaft/2,et]);
+   lathe(rows,4);
+ }else if(hex){
    // Closed backing flange, with a matching through-hole and true hex flats.
-   lathe([[shaft/2,et],[boss,et],[boss,floor-q.depth],[hex/2,floor-q.depth,1],
-     [hex/2,floor,1],[shaft/2,floor]],4);
+   lathe([[shaft/2,et],[boss,et],[boss,floor-q.depth,0,1],[hex/2,floor-q.depth,1,2],
+     [hex/2,floor,1,5],[shaft/2,floor]],4);
  }
  if(tyre){
    const h=W/2,b=Math.min((od-id)*.14,h*.18);
-   lathe([[id/2,h],[od/2-b,h],[od/2,h-b],[od/2,-h+b],[od/2-b,-h],[id/2,-h]],9);
+   const rows=[[id/2,h],[od/2-b,h],[od/2,h-b],[od/2,-h+b],[od/2-b,-h],[id/2,-h]];
+   if(q.groove)rows.push(...profile(id/2,h,q).reverse());
+   lathe(rows,9);
  }
  return {positions:new Float32Array(a),indices:new Uint32Array(indices),materials:new Uint8Array(materials),
    fan:src.fan&&{...src.fan,rcScale:k},D,W,id,od,shaft,hex,k,et,floor:hex?floor:et};
 }
-root.RimFit={profiles,preset,limits,validate,build};
+root.RimFit={profiles,preset,settings,resize,limits,validate,build};
 if(typeof module!=='undefined')module.exports=root.RimFit;
 })(globalThis);
 
@@ -3959,7 +4034,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=engine;
   }
 
   const mesh = p => geometry(p, false);
-  function geometry(p, withTyre) {
+  function geometry(p, withTyre, rc) {
     const m = metrics(p), radius = m.rimDiameter / 2, half = m.rimWidth / 2;
     const s = rimScale(m), n = p.spokes, step = TAU / n, sweep = p.twist * PI / 180;
     const hubR = radius * 0.37, rimR = radius * 0.89;
@@ -3988,7 +4063,18 @@ if(typeof module!=='undefined'&&module.exports)module.exports=engine;
     const tri=(a,b,c,material)=>{indices.push(a,b,c);materials.push(material);};
     let fan;
     if(p.wheel) {
-      const {P,o}=wheel.build(p);
+      const {P,o}=wheel.build(rc?{...p,wheel:{...p.wheel,dekielek:0,nakretki:0}}:p);
+      if(rc){
+        // Keep the wheel's spoke attachment envelope. Replace the automotive
+        // bolt pattern, rear stock and cap with a continuous RC hub.
+        let radius=0,front=-Infinity;
+        for(const [x,y,z] of P.hub.p){
+          radius=Math.max(radius,Math.hypot(x,z-P.RF));
+          front=Math.max(front,-y);
+        }
+        rc.hub={radius,front};
+        P.hub.f=[];
+      }
       wheel.append(P,{point,tri});
       if(P.turbo) fan={o,geo:P.turbo};
     }
@@ -4006,7 +4092,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=engine;
       fan={o,geo:P.turbo};
     }
     if(p.design || p.wheel) {
-      if(p.design) design.build(p,m,{point,polar,quad,tri,join});
+      if(p.design) design.build(p,m,{point,polar,quad,tri,join,rc});
       accessory();
       if(withTyre) addTyre(p,m,polar,quad);
       const remap=new Int32Array(positions.length/3).fill(-1), packed=[];
@@ -4067,7 +4153,10 @@ if(typeof module!=='undefined'&&module.exports)module.exports=engine;
     // Five decorative through-holes. Split the two annuli into sectors, then
     // sweep the boundary of each sector down into a bevel and a through-bore.
     let start = 0;
-    for (let bolt = 0; bolt < 5; bolt++) {
+    if(rc){
+      join(innerFront,outerFront,FACE);
+      join(outerBack,innerBack,SATIN);
+    }else for (let bolt = 0; bolt < 5; bolt++) {
       const a = hubAngles[0] + (bolt + 0.5) * TAU / 5;
       const cx = 0.24 * radius * Math.cos(a), cy = 0.24 * radius * Math.sin(a);
       let end = start + 1;
@@ -4415,6 +4504,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=engine;
 
   const Rim = { fields, defaults, metrics, decode, encode, mesh, stl, draw, hasTyre, section, casing, finishes, finish, prepare, meshSTL };
   if (typeof module !== 'undefined' && module.exports) module.exports = Rim;
+  Rim.rcMesh=(p,rc)=>geometry(p,false,rc);
   root.Rim = Rim;
 })(globalThis);
 
@@ -5295,7 +5385,7 @@ function RimTrace({p,dialog,modal,change,make,button,buttons,guarded,basic}) {
 ;
 'use strict';
 // RIM LAB browser tools. Geometry edits use Studio's undo stack and A/B snapshots.
-function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,parameters,change,tyre,refreshView}) {
+function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,parameters,change,tyre,refreshView,camera}) {
   const $=id=>document.getElementById(id);
   const W=RimWheel,D=RimDesign;
   const panel=$('wheelPanel'),nav=$('wheelMenu');
@@ -5430,7 +5520,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     save(Rim.meshSTL(RimFit.build(part())),'-RC.stl','model/stl');
   }
   function fitControls(p){
-    const q=p.rcFit||RimFit.preset();
+    const q=RimFit.settings(p);
     const hint=t=>panel.append(make('p',t,'micro'));
     const title=t=>panel.append(make('h3',t));
     function set(next){
@@ -5446,7 +5536,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
       n.onkeydown=e=>{if(e.key==='Enter')n.blur()};
       n.onchange=()=>{
         const next={...q,[key]:n.valueAsNumber};
-        if(key==='scale')Object.assign(next,{profile:6,id:0,width:0,od:0});
+        if(key==='scale')return set(RimFit.resize(q,next.scale));
         if(key==='hex'&&next.hex&&!next.depth)next.depth=2;
         set(next);
       };
@@ -5466,8 +5556,26 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     const sel=select('Rozmiar RC',RimFit.profiles.map(([name],i)=>[i,name]),q.profile,v=>set(RimFit.preset(+v)));
     sel.id='fit-profile';panel.append(sel);
     number('scale','Skala 1 :');
-    hint('Zmiana skali przywraca proporcje Studio. Wymiary opony w mm mają pierwszeństwo. 0 = automatycznie.');
+    hint('Znana skala wczytuje profil. Wymiary opony w mm mają pierwszeństwo. 0 = automatycznie.');
+    const views=make('div',undefined,'rimSwitch');
+    for(const [name,id] of [['Lico','front'],['Bieżnia','side'],['Od osi','back']])
+      views.append(button(name,()=>camera(id)));
+    panel.append(views);
+    const mount=select('Mocowanie osi',[[1,'Gniazdo HEX'],[0,'Oś gładka']],q.hex?1:0,v=>{
+      const def=RimFit.preset(q.profile);
+      set({...q,hex:+v?def.hex:0,depth:+v?def.depth:0});
+    });
+    mount.id='fit-mount';panel.append(mount);
+    if(p.rcFit&&p.rcFit.groove===undefined){
+      hint('Zachowano wcześniejsze ustawienia. Wczytaj profil ponownie, aby zastosować nowe mocowanie i rowki.');
+      panel.append(button('Wczytaj profil ponownie',()=>set(RimFit.preset(q.profile)),'inline'));
+    }
     title('Opona · mm');
+    const groove=select('Osadzenie opony',[[1,'Dwa rowki obwodowe'],[0,'Gładkie']],q.groove,v=>set({...q,groove:+v}));
+    groove.id='fit-groove';panel.append(groove);
+    if(q.groove){
+      number('slot','Szerokość rowka');number('cut','Głębokość rowka');number('inset','Od krawędzi');
+    }
     number('id','Ø wewnętrzna');number('width','Szerokość osadzenia');number('od','Ø zewnętrzna podglądu');
     gap('tyreGap','Luz opony');
     hint('Większy luz zmniejsza średnicę obręczy. Opona w podglądzie jest obrysem.');
@@ -6849,7 +6957,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
   }
   function camera(name) {
     view=name;
-    angle={zoom:1,...(view==='3d'?resetAngle[state.active]:{yaw:view==='side'?-Math.PI/2:0,pitch:0})};
+    angle={zoom:1,...(view==='3d'?resetAngle[state.active]:{yaw:view==='side'?-Math.PI/2:view==='back'?Math.PI:0,pitch:0})};
     controls();
   }
   function rotate(dx,dy) {
@@ -7325,7 +7433,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
   }
   function csv() {save(comparisonCSV(),'-E1.csv','text/csv;charset=utf-8');}
   function info() {
-    const box=dialog('EMPYREAN · Studio');
+    const box=dialog('EMPYREAN · Studio','about');
     box.append(art(),make('p','Ilustracja koncepcyjna E0 · Gemini'),
       make('h3','Porównaj części'),make('p','Najpierw ustaw wariant A, potem B. Przyciskiem A/B zobaczysz oba modele pod tym samym kątem. Każdy z nich wypełnia swój kadr. Wymiary porównuj w tabeli.'),
       make('h3','Obrót i skala'),make('p','Przeciągnij model albo użyj strzałek. Kółko myszy oraz + i − zmieniają skalę. Home przywraca widok. Esc zamyka powiększenie.'),
@@ -7382,6 +7490,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
   };
   all('[data-action]').forEach(b=>b.onclick=guarded(actions[b.dataset.action]));
   all('[data-mode]').forEach(b=>b.onclick=()=>{
+    if(b.id==='localFlux')modal.close();
     state={...state,active:b.dataset.mode};camera('3d');refresh();
   });
   all('button[data-variant]').forEach(b=>b.onclick=()=>{
@@ -7401,7 +7510,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     }
   };
   const editor=RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,parameters,
-    refreshView:()=>update(false),change:q=>commit(replace(q)),tyre:()=>{showTyre=true;tyreControl();render();}});
+    camera,refreshView:()=>update(false),change:q=>commit(replace(q)),tyre:()=>{showTyre=true;tyreControl();render();}});
   $('browse').onclick=guarded(()=>editor.gallery());
   new ResizeObserver(render).observe(scenes);
   camera('3d');refresh();

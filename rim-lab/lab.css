@@ -44,8 +44,11 @@ nav{background:#121721;min-height:58px;gap:10px}
 .tab i,.tab svg{width:23px;height:23px}
 .tab[aria-pressed=true]{color:var(--ink);border-color:var(--gold);background:linear-gradient(0deg,#c7b38a0c,transparent)}
 .tab[aria-pressed=true] i{color:var(--gold)}
-.tab[data-mode=flux][aria-pressed=true]{border-color:var(--blue)}
-.tab[data-mode=flux][aria-pressed=true] i{color:var(--blue)}
+#fluxLink{display:inline-flex;align-items:center;text-decoration:none;font-weight:600;white-space:nowrap}
+#fluxLink:hover,#fluxLink:focus-visible{color:var(--blue)}
+#fluxLink span{font-size:.9em}
+#modal:not(.about) #localFlux{display:none}
+#localFlux{margin-top:12px}
 main{display:grid;grid-template-columns:clamp(270px,21.5vw,350px) minmax(0,1fr) clamp(322px,25.3vw,400px);flex:1;min-height:max(682px,calc(100dvh - 166px))}
 .panel{background:var(--panel);padding:19px var(--space);min-width:0}
 .settings{border-right:1px solid var(--line)}

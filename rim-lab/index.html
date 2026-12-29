@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#090b10">
   <title>RIM LAB · EMPYREAN Motorsport Lab</title>
   <link rel="icon" href="../symbol.svg">
-  <link rel="stylesheet" href="lab.css?v=6673619cb293">
+  <link rel="stylesheet" href="lab.css?v=e5dc0092e401">
 </head>
 <body>
   <header>
@@ -28,7 +28,7 @@
   </header>
   <nav aria-label="Moduły i narzędzia">
     <button class="tab" data-mode="rim"><i data-icon="rim"></i>RIM LAB</button>
-    <button class="tab" data-mode="flux"><i data-icon="flux"></i>FLUX</button>
+    <a class="tab" id="fluxLink" href="https://anonimov94.github.io/EMPYREAN/flux/" target="_blank" rel="noopener noreferrer" title="Otwórz pełny FLUX w nowej karcie"><i data-icon="flux"></i>FLUX<span aria-hidden="true">↗</span></a>
     <div class="spacer"></div>
     <button class="plain" data-action="report" aria-label="Raport"><i data-icon="doc"></i><span>Raport</span></button>
     <button class="gold" data-action="export"><i data-icon="download"></i>Eksportuj</button>
@@ -122,10 +122,11 @@
   <dialog id="modal" aria-labelledby="modalHeading">
     <div class="heading"><h2 id="modalHeading"></h2><button class="plain icon" data-action="close" aria-label="Zamknij"><i data-icon="close"></i></button></div>
     <div id="body"></div>
+    <button class="inline" data-mode="flux" id="localFlux">Lokalne porównanie wlotów A/B</button>
     <p id="dialogError" class="error" role="alert"></p>
   </dialog>
   <div id="flash" role="status"></div>
   <noscript>Włącz JavaScript, aby uruchomić edytor 3D.</noscript>
-  <script src="lab.js?v=9e727e843208"></script>
+  <script src="lab.js?v=8ffe437c3926"></script>
 </body>
 </html>
