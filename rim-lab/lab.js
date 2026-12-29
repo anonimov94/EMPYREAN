@@ -3331,10 +3331,123 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
 })(globalThis);
 
 ;
+// RC is a transformation of the actual Studio mesh. No design parameters here.
+(function(root){
+'use strict';
+const profiles=[
+ ['Drift 1:10',10,52,26,63,5,12,5],
+ ['Mini-Z 1:28',28,20,8.5,25,2,0,0],
+ ['Micro 1:24',24,24,10,31,3,7,2],
+ ['Crawler 1.9″',10,48.26,25,105,5,12,4],
+ ['Kolekcja 1:18',18,0,0,0,2,0,0],
+ ['Makieta 1:8',8,0,0,0,6,0,0],
+ ['Własna skala',10,0,0,0,3,0,0]
+];
+function preset(i=0){
+ const [,scale,id,width,od,shaft,hex,depth]=profiles[i];
+ return {profile:i,scale,id,width,od,shaft,hex,depth,tyreGap:0,shaftGap:.1,hexGap:.15};
+}
+const limits={profile:[0,6],scale:[2,100],id:[0,400],width:[0,240],od:[0,600],shaft:[.3,60],hex:[0,120],depth:[0,80],tyreGap:[-2,2],shaftGap:[-1,2],hexGap:[-1,2]};
+function check(ok,msg){if(!ok)throw Error(msg)}
+function validate(q){
+ check(q&&Number.isInteger(q.profile),'Błędny profil RC');
+ for(const [key,[min,max]] of Object.entries(limits))check(Number.isFinite(q[key])&&q[key]>=min&&q[key]<=max,'Zakres '+key+' od '+min+' do '+max);
+ check(q.shaft+q.shaftGap>0,'Za duży wcisk osi.');
+ if(q.hex)check(q.depth>0&&q.hex+q.hexGap>q.shaft+q.shaftGap,'Sprawdź głębokość i rozmiar HEX względem osi.');
+}
+function build(p,tyre=false){
+ const q=p.rcFit||preset();validate(q);
+ const R=root.Rim,src=R.mesh(p),v=src.positions,f=src.indices,m=src.materials;
+ const tags=new Uint8Array(v.length/3);
+ // The original face, cap and fan keep their material indices and topology.
+ for(let i=0;i<f.length;i++)tags[f[i]]|=m[Math.floor(i/3)]>=13?1:2;
+ const nominal=p.diameter*12.7;
+ // Find only the outward skin of the barrel. Keep the two face bevels.
+ const seat=new Uint8Array(tags.length);
+ for(let i=0;i<f.length;i+=3){
+   if(p.wheel?m[i/3]!==12:m[i/3]>=13)continue;
+   const a=f[i]*3,b=f[i+1]*3,c=f[i+2]*3;
+   const minR=nominal*(p.wheel ? .58 : .951);
+   if(Math.min(Math.hypot(v[a],v[a+1]),Math.hypot(v[b],v[b+1]),Math.hypot(v[c],v[c+1]))<minR)continue;
+   const x=v[b]-v[a],y=v[b+1]-v[a+1],z=v[b+2]-v[a+2],u=v[c]-v[a],w=v[c+1]-v[a+1],h=v[c+2]-v[a+2];
+   const nx=y*h-z*w,ny=z*u-x*h,nz=x*w-y*u;
+   if(nx*v[a]+ny*v[a+1]>.08*nominal*Math.hypot(nx,ny,nz)){
+     seat[f[i]]=seat[f[i+1]]=seat[f[i+2]]=1;
+   }
+ }
+ let outer=0,H=0,bore=Infinity;
+ for(let j=0;j<v.length;j+=3){
+   if(!(tags[j/3]&2))continue;
+   const r=Math.hypot(v[j],v[j+1]);
+   if(r>.91*nominal){outer=Math.max(outer,r);H=Math.max(H,Math.abs(v[j+2]))}
+   if(Math.abs(v[j+2]-p.et)<.002&&r>.001)bore=Math.min(bore,r);
+ }
+ check(outer&&H&&Number.isFinite(bore),'Nie rozpoznano obręczy lub piasty.');
+ const id=q.id||2*outer/q.scale,D=id-q.tyreGap,k=id/(2*outer),W=q.width||2*H*k;
+ const od=q.od||id*1.3,shaft=q.shaft+q.shaftGap,hex=q.hex?q.hex+q.hexGap:0;
+ const boss=hex/Math.sqrt(3)+Math.max(.5,D*.021);
+ check(D>2&&Math.abs(q.tyreGap)<id*.14&&W>1&&od>Math.max(D,id),'Sprawdź średnice opony i szerokość.');
+ check(shaft<D*.34&&(!hex||boss<D*.405),'Oś lub HEX za duże dla koła. Zmniejsz mocowanie.');
+ const et=(p.et-p.spacer)*k;
+ // The actual throat can be narrower than the rear bevel of the bore.
+ let throat=bore;
+ for(let j=0;j<v.length;j+=3)if((tags[j/3]&2)&&v[j+2]>=p.et-.002){
+   const r=Math.hypot(v[j],v[j+1]);
+   if(r>bore*.72&&r<throat)throat=r;
+ }
+ const stop=Math.max(bore*1.2,shaft/(2*k)+1,nominal*.21);
+ const a=Array.from(v),indices=Array.from(f),materials=Array.from(m);
+ for(let j=0;j<a.length;j+=3){
+   const x=v[j],y=v[j+1],z=v[j+2],r=Math.hypot(x,y),fan=tags[j/3]===1;
+   // Clearance acts on the tyre interface only, never on spoke scale or ET.
+   const shoulder=Math.max(0,Math.min(1,(r/outer-.85)/.15));
+   let radius=fan?r*k:seat[j/3]?D/2:r*k-q.tyreGap*shoulder/2;
+   if(!fan&&r<stop&&r>0){
+     const wanted=shaft/2;
+     radius=r<=throat?wanted*r/throat:wanted+(r-throat)*(stop*k-wanted)/(stop-throat);
+   }
+   const s=r?radius/r:k;
+   a[j]=x*s;a[j+1]=y*s;
+   // Keep spokes and the mounting plane at their uniform scale. Adjust width
+   // through the outer transitions only. A fan moves with the front lip.
+   const t=seat[j/3]?1:Math.max(0,Math.min(1,(r/nominal-.72)/.18));
+   a[j+2]=z*k+(fan?W/2-H*k:-p.spacer*k*(1-t)+(W/2-H*k)*t*z/H);
+ }
+ function lathe(rows,material){
+   const n=144,start=a.length/3;
+   for(const [r,z,flat] of rows)for(let i=0;i<n;i++){
+     const angle=i*2*Math.PI/n;
+     const radius=flat?r/Math.cos((i%24-12)*Math.PI/72):r;
+     a.push(radius*Math.cos(angle),radius*Math.sin(angle),z);
+   }
+   for(let b=0;b<rows.length;b++)for(let i=0;i<n;i++){
+     const l=start+b*n,u=start+((b+1)%rows.length)*n,j=(i+1)%n;
+     indices.push(l+i,u+i,u+j,l+i,u+j,l+j);materials.push(material,material);
+   }
+ }
+ const floor=et-Math.min(.6,D*.015);
+ if(hex){
+   // Closed backing flange, with a matching through-hole and true hex flats.
+   lathe([[shaft/2,et],[boss,et],[boss,floor-q.depth],[hex/2,floor-q.depth,1],
+     [hex/2,floor,1],[shaft/2,floor]],4);
+ }
+ if(tyre){
+   const h=W/2,b=Math.min((od-id)*.14,h*.18);
+   lathe([[id/2,h],[od/2-b,h],[od/2,h-b],[od/2,-h+b],[od/2-b,-h],[id/2,-h]],9);
+ }
+ return {positions:new Float32Array(a),indices:new Uint32Array(indices),materials:new Uint8Array(materials),
+   fan:src.fan&&{...src.fan,rcScale:k},D,W,id,od,shaft,hex,k,et,floor:hex?floor:et};
+}
+root.RimFit={profiles,preset,limits,validate,build};
+if(typeof module!=='undefined')module.exports=root.RimFit;
+})(globalThis);
+
+;
 // RIM LAB — nominal wheel placement (E1) and a separate display mesh (E0).
 (function (root) {
   'use strict';
   const PI = Math.PI, TAU = 2 * PI, inch = 0.0254;
+  const fit=root.RimFit || require('./rim-fit.js');
   const design=root.RimDesign || require('./rim-design.js');
   const wheel=root.RimWheel || require('./rim-wheel.js');
   const casing = [
@@ -3387,6 +3500,7 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
       check(Number.isFinite(v) && v >= lo && v <= hi, label + ' poza zakresem ' + lo + '–' + hi + ' ' + unit);
     }
     check(Number.isInteger(p.spokes), 'Liczba ramion musi być całkowita.');
+    if(p.rcFit!==undefined) fit.validate(p.rcFit);
     if (p.rubber!==undefined) settings(casing,p.rubber);
     if(p.finish!==undefined) check(record(p.finish) && Object.entries(p.finish).every(([k,v])=>
       Object.hasOwn(finishes,k) && typeof v==='string' && /^#[a-f0-9]{6}$/i.test(v)),'Nieprawidłowy kolor felgi.');
@@ -3490,6 +3604,7 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     const p = { diameter: 19, width: 8, et: 35, spacer: 0, tyre: null, profile: null,
       spokes: 12, twist: 67, dish: 0, source };
     for (const [key, field] of Object.entries(wmFields)) if (Object.hasOwn(o, key)) p[field] = o[key];
+    if (Object.hasOwn(o,'x_lab_rc1')) p.rcFit=extension(o.x_lab_rc1);
     if (Object.hasOwn(o,'x_lab_rubber')) p.rubber=extension(o.x_lab_rubber);
     if (Object.hasOwn(o,'x_lab_finish')) p.finish=extension(o.x_lab_finish);
     if (Object.hasOwn(o,'x_lab_face1')) p.design=extension(o.x_lab_face1);
@@ -3520,6 +3635,8 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
       if (p[field] !== null) o[key] = p[field];
       else delete o[key];
     }
+    if(p.rcFit) o.x_lab_rc1=JSON.stringify(p.rcFit);
+    else delete o.x_lab_rc1;
     if (p.rubber!==undefined) o.x_lab_rubber=JSON.stringify(p.rubber);
     else delete o.x_lab_rubber;
     if (p.finish!==undefined) o.x_lab_finish=JSON.stringify(p.finish);
@@ -3946,7 +4063,7 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
       const ctx=tmp.getContext('2d');
       ctx.drawImage(img,0,0,size,size);
       fan.pixels=ctx.getImageData(0,0,size,size).data;
-      fan.scale=size/(2*root.Turbofan.promien(o,geo));fan.size=size;
+      fan.scale=size/(2*root.Turbofan.promien(o,geo)*(fan.rcScale||1));fan.size=size;
       draw(canvas,p,c.view);
     };
     img.onerror=()=>URL.revokeObjectURL(url);
@@ -3959,7 +4076,7 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     const rc=view.rcId && wheel.catalog.find(x=>x.id===view.rcId&&x.p.typ===1);
     const m = metrics(p), radius = view.radius || (rc?(rc.p.rc_srednica??wheel.base.rc_srednica)/2:m.rimDiameter/2);
     const withTyre = !rc && view.tyre === true && hasTyre(p);
-    const key = [view.rcId,p.diameter, p.width, p.et, p.spokes, p.twist, p.dish,JSON.stringify(p.design||p.wheel),JSON.stringify(p.fan),
+    const key = [view.fit?JSON.stringify([p.rcFit,p.spacer,view.tyre]):null,view.rcId,p.diameter, p.width, p.et, p.spokes, p.twist, p.dish,JSON.stringify(p.design||p.wheel),JSON.stringify(p.fan),
       withTyre ? p.tyre : '', withTyre ? p.profile : '',withTyre?JSON.stringify(p.rubber):''].join('/');
     let c = cache.get(canvas);
     if (!c) {
@@ -3975,7 +4092,9 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     if (view.prepared) {
       c.geometry=view.prepared;c.key=null;
     } else if (c.key !== key) {
-      if(rc) {
+      if(view.fit){
+        const scaled=fit.build(p,view.tyre);c.geometry=prepare(scaled);c.fitRadius=scaled.D/2;
+      } else if(rc) {
         const v=[],f=[],mats=[];
         wheel.append(root.WheelGen.build({...wheel.base,...rc.p}),{
           point:(...a)=>v.push(...a)/3-1,
@@ -4010,7 +4129,7 @@ globalThis.WheelCatalog = {"wersja":1,"felgi":[
     }
     const scale = 0.92 * Math.min(w/(x1-x0), h/(y1-y0)) * zoom;
     const tx = w/2 - scale*(x0+x1)/2, ty = h/2 + scale*(y0+y1)/2;
-    const invRadius = 1/(scale*radius), invTyre = withTyre ? 2/(scale*m.diameter) : 0;
+    const invRadius = 1/(scale*(view.fit?c.fitRadius:radius)), invTyre = !view.fit && withTyre ? 2/(scale*m.diameter) : 0;
     for (let j = 0; j < screen.length; j += 3) {
       screen[j] = tx + scale*screen[j];
       screen[j+1] = ty - scale*screen[j+1];
@@ -4545,9 +4664,9 @@ function sticker(p){
  return '<svg xmlns="http://www.w3.org/2000/svg" width="'+d+'mm" height="'+d+'mm" viewBox="-500 -500 1000 1000"><defs><clipPath id="annulus"><path clip-rule="evenodd" d="M-500 0a500 500 0 1 0 1000 0a500 500 0 1 0 -1000 0M-65 0a65 65 0 1 0 130 0a65 65 0 1 0 -130 0"/></clipPath></defs><g clip-path="url(#annulus)" transform="rotate('+p.rotate+')">'+body+'</g></svg>';
 }
 function parse(text){
- if(text.length>2600000)throw Error('Zbyt duży plik projektu RC.');
+ if(text.length>2600000)throw Error('Zbyt duży plik projektu 3D.');
  const doc=JSON.parse(text);
- if(doc?.format!==format||![0,1].includes(doc.axis)||!Array.isArray(doc.axles)||doc.axles.length!==2)throw Error('Otwórz projekt RC z dwiema osiami.');
+ if(doc?.format!==format||![0,1].includes(doc.axis)||!Array.isArray(doc.axles)||doc.axles.length!==2)throw Error('Otwórz projekt 3D z dwiema osiami.');
  doc.axles.forEach(A.validate);return doc;
 }
 A.sticker=sticker;A.parse=parse;
@@ -4556,9 +4675,9 @@ A.open=({dialog,modal,part,save,section=0,profile})=>{
  let warning='';
  try{const saved=localStorage.getItem(key);if(saved)project=parse(saved)}catch{warning='Brak odczytu pamięci lokalnej. Zapisz JSON przed zamknięciem.'}
  let tab=section,selected='',past=[],future=[],frame=0,token=0,drag,disposed=false;
- const box=dialog('RIM LAB   /   Warsztat RC','atelier');
+ const box=dialog('RIM LAB   /   Projektowanie 3D','atelier');
  box.innerHTML='<div class="atTop"><div class="atGroup" id="atAxle"></div><div class="atGroup" id="atActions"></div></div>'+
-  '<div class="atLayout"><div class="atView"><div id="atHost" role="img" aria-label="Model koła RC, przeciągnij, aby obrócić" tabindex="0"></div>'+
+  '<div class="atLayout"><div class="atView"><div id="atHost" role="img" aria-label="Model koła, przeciągnij, aby obrócić" tabindex="0"></div>'+
   '<div class="atCaption"><b id="atSpec"></b><small id="atEngine"></small></div><div class="atGroup" id="atCamera"></div></div>'+
   '<div class="atPanel"><div class="atGroup" id="atNav"></div><div id="atFields"></div></div></div>'+
   '<div class="atBottom"><div><b id="atStat"></b><small id="atNote" role="status"></small></div><div class="atGroup" id="atOutput"></div></div>';
@@ -4638,8 +4757,8 @@ A.open=({dialog,modal,part,save,section=0,profile})=>{
    const step=(a,b)=>{if(!a.length)return;const next=a.pop();b.push(project);apply(next,true,false,false)};
    btn(tools,'Cofnij',()=>step(past,future)).disabled=!past.length;
    btn(tools,'Ponów',()=>step(future,past)).disabled=!future.length;
-   btn(tools,'Wczytaj RC',()=>file('.json',async f=>{if(f.size>2700000)throw Error('Zbyt duży plik.');const doc=parse(await f.text());doc.axles.forEach(A.build);if(!disposed)apply(doc)}));
-   btn(tools,'Zapisz RC',()=>save(JSON.stringify(project),'-RC.json'));
+   btn(tools,'Wczytaj projekt 3D',()=>file('.json',async f=>{if(f.size>2700000)throw Error('Zbyt duży plik.');const doc=parse(await f.text());doc.axles.forEach(A.build);if(!disposed)apply(doc)}));
+   btn(tools,'Zapisz projekt 3D',()=>save(JSON.stringify(project),'-RC.json'));
  }
  function file(accept,fn){const i=document.createElement('input');i.type='file';i.accept=accept;i.onchange=safe(()=>i.files[0]&&fn(i.files[0]));i.click()}
  function input(key,label,step=.1){
@@ -4728,7 +4847,7 @@ A.open=({dialog,modal,part,save,section=0,profile})=>{
    if(tab===0){
      sel(field,'Profil startowy',[['',p.useOriginal?'Kopia Studio':'Wybierz skalę…'],...A.profiles.map(([n],i)=>[i,n])],'',v=>{if(v!=='')update(A.preset(+v))});
      btn(field,'Pobierz bieżącą felgę ze Studio',()=>update(A.fromStudio(part())));
-     hint('Profile są przykładami. Zmierz własną oś i oponę. Zmiana profilu zastępuje jedną oś. Projekt RC ma osobny zapis JSON.');
+     hint('Profile są przykładami. Zmierz własną oś i oponę. Zmiana profilu zastępuje jedną oś. Projekt 3D ma osobny zapis JSON.');
      if(!p.useOriginal){
        title('Obręcz · mm');
        for(const [k,n] of [['D','Średnica osadzenia'],['W','Szerokość'],['et','ET od środka'],['wall','Ścianka'],['lip','Głębokość rantu']])input(k,n);
@@ -4741,7 +4860,7 @@ A.open=({dialog,modal,part,save,section=0,profile})=>{
      title('Dekielek · mm');options('cap','Typ',['Otwarta piasta','Okrągły','Nakrętka centralna']);
      if(p.cap){input('capD','Średnica zewnętrzna');input('capH','Wysokość')}
    }else if(tab===1){
-     if(p.useOriginal){hint('To kopia tarczy Studio. Wybierz profil RC w sekcji Model, aby edytować własne ramiona.');return}
+     if(p.useOriginal){hint('To kopia tarczy Studio. Wybierz profil bazowy w sekcji Model, aby edytować własne ramiona.');return}
      options('form','Tarcza',['Ramiona','Stal tłoczona','Aero z oknami','Pełna']);
      input('spokes','Liczba sektorów');input('sweep','Skręt [°]');input('phase','Obrót [°]');
      options('hand','Kierunek',['Lewy','Prawy']);
@@ -4770,7 +4889,7 @@ A.open=({dialog,modal,part,save,section=0,profile})=>{
        if(!disposed&&target===current())put('logo',c.toDataURL(),true,true);
      }));
      if(p.logo){input('logoSize','Wielkość [%]');input('logoX','X [%]');input('logoY','Y [%]');btn(field,'Usuń logo',()=>put('logo',undefined,true,true))}
-     hint('Logo trafia do projektu RC i SVG. STL zapisuje wyłącznie geometrię. Osłona ekspozycyjna bez projektu mocowania.');
+     hint('Logo trafia do projektu 3D i SVG. STL zapisuje wyłącznie geometrię. Osłona ekspozycyjna bez projektu mocowania.');
    }else{
      options('material','Materiał',A.materials);
      color('paint','Tarcza i ramiona');color('rim','Obręcz');color('trim','Detale');
@@ -4961,14 +5080,14 @@ function RimTrace({p,dialog,modal,change,make,button,buttons,guarded,basic}) {
 ;
 'use strict';
 // RIM LAB browser tools. Geometry edits use Studio's undo stack and A/B snapshots.
-function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,parameters,change,tyre}) {
+function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,parameters,change,tyre,refreshView}) {
   const $=id=>document.getElementById(id);
   const W=RimWheel,D=RimDesign;
   const panel=$('wheelPanel'),nav=$('wheelMenu');
   $('browse').textContent='Biblioteka · '+(W.catalog.length+RimPresets.length)+' →';
   let tab='base';
-  const basic=()=>{tab='base';};
-  const go=t=>{tab=t;parameters();document.querySelector('.settings')?.scrollTo(0,0);};
+  const basic=()=>{if(tab!=='fit')tab='base';};
+  const go=t=>{tab=t;parameters();refreshView();document.querySelector('.settings')?.scrollTo(0,0);};
   function select(name,choices,value,fn) {
     const sel=make('select');
     sel.setAttribute('aria-label',name);
@@ -5059,9 +5178,9 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     const show=yaw=>Rim.draw(canvas,Rim.defaults(),{rcId:e.id,yaw,pitch:-.23});
     box.append(canvas,make('p','Model RC · '+o.rc_srednica+' × '+o.rc_szer+' mm. Eksport osobny, bez podmiany samochodowych wariantów A i B.'),
       buttons(button('Przód',()=>show(0)),button('Tył',()=>show(2.9)),button('3D',()=>show(-.6))),
-      buttons(button('Biblioteka',()=>gallery('rc')),button('Przenieś wymiary do warsztatu RC',()=>{
-        const profile={...Atelier.preset(),D:o.rc_srednica,W:o.rc_szer,hex:o.rc_hex,bore:o.rc_os,socket:o.rc_hex_gleb,spokes:o.n_pretow};
-        Atelier.open({dialog,modal,part,save,profile});
+      buttons(button('Biblioteka',()=>gallery('rc')),button('Użyj wymiarów na feldze Studio',()=>{
+        const rcFit={...RimFit.preset(),id:o.rc_srednica,width:o.rc_szer,hex:o.rc_hex,shaft:o.rc_os,depth:o.rc_hex_gleb};
+        tab='fit';change({...part(),rcFit});modal.close();
       }),button('STL RC',()=>save(WheelGen.exportStl(WheelGen.build(o),1),'-'+e.id+'.stl','model/stl'),'gold')));
     show(-.6);
   }
@@ -5092,10 +5211,60 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     ['face','Ramiona i okna',0,10],['form','Profil i krzywizna',10,16],['lip','Rant i śruby',16,21],
     ['mount','Mocowanie · PCD',21,28],['paint','Wykończenie',28,31]
   ];
+  function fitExport(){
+    save(Rim.meshSTL(RimFit.build(part())),'-RC.stl','model/stl');
+  }
+  function fitControls(p){
+    const q=p.rcFit||RimFit.preset();
+    const hint=t=>panel.append(make('p',t,'micro'));
+    const title=t=>panel.append(make('h3',t));
+    function set(next){
+      const model={...p,rcFit:next};
+      const scroller=document.querySelector('.settings'),y=scroller.scrollTop;
+      try{RimFit.build(model);change(model);scroller.scrollTop=y}
+      catch(e){parameters();$('invalid').textContent=e.message}
+    }
+    function number(key,name){
+      const row=make('label',name,'fitRow'),n=make('input');
+      const [min,max]=RimFit.limits[key];
+      Object.assign(n,{id:'fit-'+key,type:'number',step:.01,value:q[key],min,max});
+      n.onkeydown=e=>{if(e.key==='Enter')n.blur()};
+      n.onchange=()=>{
+        const next={...q,[key]:n.valueAsNumber};
+        if(key==='scale')Object.assign(next,{profile:6,id:0,width:0,od:0});
+        if(key==='hex'&&next.hex&&!next.depth)next.depth=2;
+        set(next);
+      };
+      row.append(n);panel.append(row);
+    }
+    function gap(key,label){
+      number(key,label);
+      const group=make('div',undefined,'rimSwitch');
+      for(const [text,delta] of [['Ciaśniej',-.05],['Na zero',0],['Luźniej',.05]]){
+        const b=button(text,()=>set({...q,[key]:delta?+(q[key]+delta).toFixed(3):0}));
+        b.setAttribute('aria-label',label+' · '+text);group.append(b);
+      }
+      panel.append(group);
+    }
+    const sel=select('Rozmiar RC',RimFit.profiles.map(([name],i)=>[i,name]),q.profile,v=>set(RimFit.preset(+v)));
+    sel.id='fit-profile';panel.append(sel);
+    number('scale','Skala 1 :');
+    hint('Zmiana skali przywraca proporcje Studio. Wymiary opony w mm mają pierwszeństwo. 0 = automatycznie.');
+    title('Opona · mm');
+    number('id','Ø wewnętrzna');number('width','Szerokość osadzenia');number('od','Ø zewnętrzna podglądu');
+    gap('tyreGap','Luz opony');
+    hint('Większy luz zmniejsza średnicę obręczy. Opona w podglądzie jest obrysem.');
+    title('Oś · mm');
+    number('shaft','Ø osi');gap('shaftGap','Luz osi');
+    number('hex','HEX pod klucz (0 = brak)');
+    if(q.hex){number('depth','Głębokość HEX');gap('hexGap','Luz HEX')}
+    hint('Luz całkowity, krok 0,05 mm. Wartość ujemna oznacza wcisk. Wymiary przykładowe, sprawdź wydruk próbny.');
+    panel.append(button('Pobierz STL RC · mm',fitExport,'atLaunch'));
+  }
   function menu(control) {
     const p=part(),wm=!!p.wheel;
     const current=wm?W.groups.map(g=>[g.id,g.pl]):[...designTabs,['turbofan','Turbofan · osłona']];
-    const opts=[['base','Wymiary · ET · ramiona'],['rubber','Opona i naciąg'],['colors','Kolory elementów'],...current];
+    const opts=[['fit','RC · opona i oś'],['base','Wymiary · ET · ramiona'],['rubber','Opona i naciąg'],['colors','Kolory elementów'],...current];
     if(!opts.some(o=>o[0]===tab)) basic();
     nav.replaceChildren();panel.replaceChildren();
     $('fields').hidden=tab!=='base';
@@ -5103,7 +5272,10 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     const shortcuts=make('div',undefined,'rimSwitch');
     shortcuts.append(button('Ramiona',()=>go(wm?'ramiona':'face')),button('Turbofan',()=>go('turbofan')),
       button('Obrys',()=>RimTrace({p,dialog,modal,change,make,button,buttons,guarded,basic})));
-    nav.append(button('Warsztat RC · 3D i materiały',()=>Atelier.open({dialog,modal,part,save}),'atLaunch'),choose,shortcuts);
+    const toggle=button(tab==='fit'?'← Wróć do Studio':'RC · dopasuj oponę i oś',()=>go(tab==='fit'?'base':'fit'),'atLaunch');
+    toggle.id='fitMode';nav.append(toggle);
+    if(tab==='fit'){fitControls(p);return}
+    nav.append(choose,shortcuts,button('Projektowanie 3D i materiały',()=>Atelier.open({dialog,modal,part,save}),'atLaunch atelierLaunch'));
     if(tab==='base') {
       const b=button(wm?'Edytuj parametry WheelMadness':'Ustaw naciąg opony',()=>{if(wm)go('ramiona');else {go('rubber');tyre();}},'inline');
       panel.append(b);
@@ -5205,7 +5377,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
         tab=wm?'ramiona':'face';change(q);modal.close();
       },'gold')));
   }
-  return {basic,menu,gallery,section,studioPreset,describe};
+  return {fitting:()=>tab==='fit',fitExport,basic,menu,gallery,section,studioPreset,describe};
 }
 
 ;
@@ -6444,7 +6616,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
   function render() {
     cancelAnimationFrame(frame);
     frame=requestAnimationFrame(()=>{
-      const options=state.active==='rim'?{...angle,tyre:showTyre}:angle;
+      const options=state.active==='rim'?{...angle,tyre:showTyre,fit:editor.fitting()}:angle;
       try {
         if (measure($('model'))) mod().draw($('model'),split?state[state.active].A:part(),options);
         if (split && measure($('second'))) mod().draw($('second'),state[state.active].B,options);
@@ -6634,7 +6806,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     pressed(b,showTyre);
     b.title=showTyre?'Ukryj oponę':'Pokaż oponę';
     const ids=split?['A','B']:[state.variant];
-    const missing=showTyre?ids.filter(id=>!Rim.hasTyre(state.rim[id])):[];
+    const missing=showTyre&&!editor.fitting()?ids.filter(id=>!Rim.hasTyre(state.rim[id])):[];
     const hint=missing.length?'Wariant '+missing.join(' i ')+'. Brakuje wymiarów opony lub miejsca nad rantem makiety.':'';
     b.classList.toggle('caution',!!hint);
     if (hint) b.title=hint;
@@ -6698,7 +6870,29 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
       const patch=presets[k][i][1];
       pressed(b,Object.keys(patch).filter(key=>key!=='source').every(key=>JSON.stringify(p[key])===JSON.stringify(patch[key])));
     });
-    results(save);render();
+    results(save);
+    const fit=k==='rim'&&editor.fitting();
+    document.body.classList.toggle('rcFit',fit);
+    actionBtn('report').disabled=fit;
+    actionBtn('reset').title=fit?'Przywróć ustawienia RC':'Przywróć ustawienia wariantu';
+    if(fit){
+      setText('modelId',split?'RC · A + B':'RC · wariant '+state.variant);
+      const area=$('fitResults');area.replaceChildren(make('h2','Dopasowanie RC'));
+      for(const id of split?['A','B']:[state.variant]){
+        const wheel=state.rim[id],q=wheel.rcFit||RimFit.preset();
+        try{
+          const m=RimFit.build(wheel);
+          const desc='Ø '+fmt(m.D,2)+' × '+fmt(m.W,2)+' mm';
+          setText('summary',split?'Porównanie RC':desc);
+          area.append(make('h3',id+' · '+RimFit.profiles[q.profile][0]));
+          for(const [name,value] of [['Obręcz',desc],['Otwór osi',fmt(m.shaft,2)+' mm'],['HEX',m.hex?fmt(m.hex,2)+' mm':'brak'],['ET po skali i dystansie',fmt(m.et,2)+' mm'],['Oparcie osi od środka',fmt(m.floor,2)+' mm'],['Skala wzoru','1 : '+fmt(1/m.k,2)]]){
+            const row=make('p',name,'fitRow');row.append(make('strong',value));area.append(row);
+          }
+        }catch(e){area.append(make('p',e.message,'error'));setText('summary','Sprawdź dopasowanie')}
+      }
+      area.append(make('p','E0 · Obrys opony służy do przymiarki. STL zawiera felgę z mocowaniem. Sprawdź połączenie brył w slicerze.','micro'),button('Pobierz STL RC · mm',editor.fitExport,'gold'));
+    }
+    render();
     if(k==='rim') editor.section();
     if (save) persist();
   }
@@ -6849,6 +7043,9 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
       },'gold')));
   }
   function exportDialog() {
+    if(state.active==='rim'&&editor.fitting()){
+      dialog('Eksport RC · '+keyName()).append(button('Felga RC · STL w mm',editor.fitExport,'item','Aktywny wariant bez opony.'),button('Projekt Studio · JSON',saveProject,'item','Wzory i ustawienia RC obu wariantów.'));return;
+    }
     const rim=state.active==='rim', box=dialog('Eksport · '+keyName());
     box.append(
       button('Model STL · mm',exportMesh,'item',rim?'Makieta obręczy bez opony. Nie montować w samochodzie.':'Sam kanał z króćcem, bez panelu i uchwytów.'),
@@ -6962,7 +7159,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
       commit({...state,[k]:{...state[k],[opposite()]:structuredClone(part())}});
       message('Skopiowano do wariantu '+opposite()+'.');
     },
-    reset:()=>commit(replace(mod().defaults(state.variant))),
+    reset:()=>commit(replace(state.active==='rim'&&editor.fitting()?{...part(),rcFit:RimFit.preset()}:mod().defaults(state.variant))),
     rename,save:saveProject,import:importDialog,export:exportDialog,
     report,creator,close:()=>modal.close(),info,expand
   };
@@ -6987,7 +7184,7 @@ function RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,param
     }
   };
   const editor=RimEditor({make,button,buttons,part,dialog,modal,save,guarded,fmt,parameters,
-    change:q=>commit(replace(q)),tyre:()=>{showTyre=true;tyreControl();render();}});
+    refreshView:()=>update(false),change:q=>commit(replace(q)),tyre:()=>{showTyre=true;tyreControl();render();}});
   $('browse').onclick=guarded(()=>editor.gallery());
   new ResizeObserver(render).observe(scenes);
   camera('3d');refresh();

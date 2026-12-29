@@ -412,3 +412,11 @@ dialog .heading{margin-bottom:15px}
 }
 @media(max-height:570px){#modal.atelier{overflow:auto}.atelier #body{height:auto}.atLayout{height:540px}}
 
+.fitRow{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:9px 0;font-size:12px}
+.fitRow input{width:85px;min-width:0;padding:6px;border:1px solid #405065;background:#0b141f;color:var(--ink);border-radius:5px}
+#fitResults strong{font-size:12px;text-align:right;color:var(--focus)}
+#fitResults h3,#wheelPanel h3{margin:17px 0 8px}
+#fitResults,.rcFit .results>:not(#fitResults){display:none}
+.rcFit #fitResults{display:block}
+#fitMode,.atelierLaunch{white-space:normal;height:auto;min-height:34px}
+.atelierLaunch{margin-top:7px;color:var(--ink);background:transparent}
