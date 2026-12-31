@@ -13050,7 +13050,7 @@ function createFluxWorkspace({ show, home, notify }) {
       $('showroomWorkspace').hidden=!on; document.querySelector('.brand').disabled=on;
       pressed(link,on); if(on) all('[data-mode],#fluxLink').forEach(b=>pressed(b,false));
     }
-    function make() { if(frame) return; frame=document.createElement('iframe'); frame.title='Showroom'; frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-downloads allow-forms allow-modals'); const u=new URL('../showroom/',location.href); u.search='?empyrean=showroom&v=gt-coupe2'+(location.hash==='#tunel'?'&scene=tunel':location.hash==='#gt'?'&scene=gt':''); u.hash=''; frame.src=u.href; host.append(frame); }
+    function make() { if(frame) return; frame=document.createElement('iframe'); frame.title='Showroom'; frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-downloads allow-forms allow-modals'); const u=new URL('../showroom/',location.href); u.search='?empyrean=showroom&v=gt-coupe3'+(location.hash==='#tunel'?'&scene=tunel':location.hash==='#gt'?'&scene=gt':''); u.hash=''; frame.src=u.href; host.append(frame); }
     // Auta do wyboru w FLUX. Ramka Showroomu powstaje ukryta dopiero wtedy, gdy FLUX poprosi o auto.
     const BUILT=[{id:"mercedes-clk-w208",name:"Mercedes CLK W208",scan:false,places:[]},{id:"empyrean-gt",name:"EMPYREAN GT",scan:false,places:[]}];
     core.garage={
