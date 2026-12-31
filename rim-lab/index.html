@@ -13018,9 +13018,9 @@ function createFluxWorkspace({ show, home, notify }) {
       $('showroomWorkspace').hidden=!on; document.querySelector('.brand').disabled=on;
       pressed(link,on); if(on) all('[data-mode],#fluxLink').forEach(b=>pressed(b,false));
     }
-    function make() { if(frame) return; frame=document.createElement('iframe'); frame.title='Showroom'; frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-downloads allow-forms allow-modals'); const u=new URL('../showroom/',location.href); u.search='?empyrean=showroom'+(location.hash==='#tunel'?'&scene=tunel':''); u.hash=''; frame.src=u.href; host.append(frame); }
+    function make() { if(frame) return; frame=document.createElement('iframe'); frame.title='Showroom'; frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-downloads allow-forms allow-modals'); const u=new URL('../showroom/',location.href); u.search='?empyrean=showroom&v=clk1'+(location.hash==='#tunel'?'&scene=tunel':''); u.hash=''; frame.src=u.href; host.append(frame); }
     // Auta do wyboru w FLUX. Ramka Showroomu powstaje ukryta dopiero wtedy, gdy FLUX poprosi o auto.
-    const BUILT=[{id:"empyrean-gt",name:"EMPYREAN GT",scan:false,places:[]}];
+    const BUILT=[{id:"mercedes-clk-w208",name:"Mercedes CLK W208",scan:false,places:[]},{id:"empyrean-gt",name:"EMPYREAN GT",scan:false,places:[]}];
     core.garage={
       list() { if(cars) return cars; let old=[]; try { const q=JSON.parse(localStorage.getItem('empyrean-showroom-auta')); if(Array.isArray(q)) old=q.filter(o=>o&&typeof o.id==='string'&&typeof o.name==='string'); } catch {} return [...BUILT.map(q=>old.find(o=>o.id===q.id)||q),...old.filter(o=>!BUILT.some(q=>q.id===o.id))]; },
       get:id=>new Promise((ok,no)=>{ make(); const n=++nr, t=setTimeout(()=>{ waiting.delete(n); no(Error('Showroom nie odpowiada. Otwórz jego zakładkę i spróbuj jeszcze raz.')); },80000); waiting.set(n,{ok,no,t}); const ask=()=>send({typ:'daj-auto',nr:n,id}); ready?ask():onReady.push(ask); }),
