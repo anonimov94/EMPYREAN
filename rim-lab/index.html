@@ -8825,7 +8825,7 @@ void main() {
     ['treadPct','Bieżnik / przekrój','%',55,100,1,82],
     ['shoulder','Zaokrąglenie barku','%',5,42,1,24],
     ['bulge','Wybrzuszenie boku','mm',0,35,0.5,0],
-    ['pattern','Rzeźba bieżnika','',0,2,1,0,['Drogowa','Semi-slick','Slick']]
+    ['pattern','Rzeźba bieżnika','',0,6,1,0,['Drogowa','Semi-slick','Slick','Kierunkowa V','Deszczowa','Zimowa','All-terrain']]
   ];
   const finishes={face:[0,'Ramiona i tarcza'],barrel:[12,'Obręcz'],hub:[4,'Piasta i dodatki'],trim:[3,'Śruby i detale'],edge:[1,'Krawędzie']};
   function settings(schema, values) {
@@ -9053,7 +9053,7 @@ void main() {
     const ref=opt.referenceJ>0?opt.referenceJ*inch*1000:p.tyre;
     const tension=1-Math.exp(-Math.max(0,(m.rimWidth-ref)/(2*m.sidewall))*opt.yieldPct/24);
     const belt=half*opt.treadPct/100;
-    const depth = Math.min(7, span*0.11, belt*0.1)*[1,.76,0][opt.pattern];
+    const depth = Math.min(7, span*0.11, belt*0.1)*[1,.76,0,1,1.12,1.16,1.48][opt.pattern];
     const shoulder = Math.min(span*opt.shoulder/100, half*0.26);
     const rise = Math.min(span*0.055, half*0.035);
     const flank=span-shoulder-rise;
@@ -9073,10 +9073,10 @@ void main() {
     rows.push([outer-0.20*shoulder-rise,belt+.48*(tip-belt),TREAD,0.72,0.91]);
     const ratio=belt/(.82*half);
     const tread = (z,cut,g=0,material=TREAD) =>
-      rows.push([outer-rise*z*z-depth*g,z*half*ratio,material,opt.pattern===0?cut:0,0.95*z]);
+      rows.push([outer-rise*z*z-depth*g,z*half*ratio,material,opt.pattern===1||opt.pattern===2?0:cut,0.95*z]);
     tread(0.82,1);
-    for (const z of [[0.55,0.19],[0.42],[]][opt.pattern]) {
-      const cut = z>0.4 ? 1 : 0.56;
+    for (const z of [[.55,.19],[.42],[],[.62,.12],[.64,.36,.10],[.58,.26],[.46]][opt.pattern]) {
+      const cut = opt.pattern>=3 || z>0.4 ? 1 : 0.56;
       tread(z+0.048,cut);
       tread(z+0.033,0,0.88,BEAD);
       tread(z+0.022,0,1,GROOVE);
@@ -9084,32 +9084,64 @@ void main() {
       tread(z-0.033,0,0.88,GROOVE);
       tread(z-0.048,z>0.4?0.56:0,0,BEAD);
     }
-    tread(0,0);
+    tread(0,opt.pattern>=3?1:0);
     return {rows,seat,belt,lip,outer,depth,tension};
   }
   function addTyre(p, m, polar, quad) {
-    const {rows,depth}=section(p,m);
+    const {rows,depth,belt}=section(p,m);
     const center = rows.length-1;
     for (let i=center-1; i>=0; i--) {
       const [r,z,,cut,shift]=rows[i];
       rows.push([r,-z,rows[i+1][2],cut,shift]);
     }
-    const sectors=56, phases=[0,0.048,0.13,0.18,0.46,0.74];
-    const count=sectors*phases.length;
-    const rings=rows.map(([r,z,,cut,shift])=>Array.from({length:count},(_,i)=>{
-      const j=i%phases.length, angle=TAU*(Math.floor(i/phases.length)+phases[j]+shift)/sectors;
-      const inset=(j===1 || j===2) ? 0.78*depth*cut : 0;
-      return polar(r-inset,angle,z);
-    }));
-    for (let k=0; k<rows.length; k++) {
+    // Przesunięcie klocków jest funkcją odległości od środka pasa.
+    // Fazy opisują początek, dno i wyjście z rowka w jednym powtórzeniu.
+    const style=p.rubber?.pattern??0;
+    const sectors=[56,36,48,46,40,58,32][style];
+    const profiles=[
+      [0,.045,.14,.18,.48,.76], [0,.04,.12,.17,.46,.74],
+      [0,.04,.12,.17,.46,.74], [0,.04,.19,.23,.49,.76],
+      [0,.05,.22,.27,.54,.79], [0,.04,.14,.18,.42,.45,.48,.51,.73,.76,.79,.82],
+      [0,.065,.30,.365,.54,.76]
+    ];
+    const phases=profiles[style], count=sectors*phases.length;
+    const rings=rows.map(([r,z,,cut,shift],k)=>{
+      const t=Math.min(1,Math.abs(z)/belt);
+      const lead=[shift,.48*shift,0,1.32*t,.84*t*t+.36*t,
+        .53*t+.085*Math.sin(16*t),.15*Math.sin(8*t)+(z<0?-.22:.22)*t][style];
+      const slot=style===2?0:style===1?(k>=15&&k<rows.length-15?Math.max(0,Math.min(1,4*(t-.71))):0):cut;
+      const weight=style===6?1:style===1?.60:.78;
+      return Array.from({length:count},(_,i)=>{
+        const j=i%phases.length, a=TAU*(Math.floor(i/phases.length)+phases[j]+lead)/sectors;
+        const inset=(j===1||j===2)?weight:style===5&&[5,6,9,10].includes(j)?.33:0;
+        return polar(r-depth*slot*inset,a,z);
+      });
+    });
+    for (let k=0;k<rows.length;k++){
       const prev=(k+rows.length-1)%rows.length, a=rings[prev], b=rings[k];
-      const slotted=!(p.rubber?.pattern) && rows[k][3]+rows[prev][3]>0.5;
-      for (let i=0; i<count; i++) {
+      const slotted=style===1?k>=15&&k<=rows.length-15&&Math.abs(rows[k][1])>.71*belt:
+        style!==2 && rows[k][3]+rows[prev][3]>.5;
+      for(let i=0;i<count;i++){
         const j=(i+1)%count, phase=i%phases.length;
-        const surface=slotted && phase<3 ? (phase===1 ? GROOVE : BEAD) : rows[k][2];
+        const channel=phase<3 || (style===5&&((phase>=4&&phase<=6)||(phase>=8&&phase<=10)));
+        const surface=slotted&&channel?([1,5,9].includes(phase)?GROOVE:BEAD):rows[k][2];
         quad(a[i],b[i],b[j],a[j],surface);
       }
     }
+  }
+
+  // Showroom pobiera dokładnie tę samą oponę co podgląd RIM LAB, bez ponownego generowania obręczy.
+  function tyreMesh(p) {
+    if(!hasTyre(p))return null;
+    const positions=[],indices=[],materials=[];
+    addTyre(p,metrics(p),(r,a,z)=>{
+      positions.push(r*Math.cos(a),r*Math.sin(a),z);
+      return positions.length/3-1;
+    },(a,b,c,d,material)=>{
+      indices.push(a,b,c,a,c,d);
+      materials.push(material,material);
+    });
+    return {positions,indices,materials};
   }
 
   const mesh = p => geometry(p, false);
@@ -9583,7 +9615,7 @@ void main() {
     return Math.max(0,f*n[a+2]+u*n[b+2]+q*n[c+2]);
   }
 
-  const Rim = { fields, defaults, metrics, decode, encode, mesh, stl, draw, hasTyre, section, casing, finishes, finish, prepare, meshSTL };
+  const Rim = { fields, defaults, metrics, decode, encode, mesh, stl, draw, hasTyre, tyreMesh, section, casing, finishes, finish, prepare, meshSTL };
   if (typeof module !== 'undefined' && module.exports) module.exports = Rim;
   Rim.rcMesh=(p,rc)=>geometry(p,false,rc);
   root.Rim = Rim;
@@ -13018,7 +13050,7 @@ function createFluxWorkspace({ show, home, notify }) {
       $('showroomWorkspace').hidden=!on; document.querySelector('.brand').disabled=on;
       pressed(link,on); if(on) all('[data-mode],#fluxLink').forEach(b=>pressed(b,false));
     }
-    function make() { if(frame) return; frame=document.createElement('iframe'); frame.title='Showroom'; frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-downloads allow-forms allow-modals'); const u=new URL('../showroom/',location.href); u.search='?empyrean=showroom&v=clk1'+(location.hash==='#tunel'?'&scene=tunel':''); u.hash=''; frame.src=u.href; host.append(frame); }
+    function make() { if(frame) return; frame=document.createElement('iframe'); frame.title='Showroom'; frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-downloads allow-forms allow-modals'); const u=new URL('../showroom/',location.href); u.search='?empyrean=showroom&v=m1s-gpu2'+(location.hash==='#tunel'?'&scene=tunel':''); u.hash=''; frame.src=u.href; host.append(frame); }
     // Auta do wyboru w FLUX. Ramka Showroomu powstaje ukryta dopiero wtedy, gdy FLUX poprosi o auto.
     const BUILT=[{id:"mercedes-clk-w208",name:"Mercedes CLK W208",scan:false,places:[]},{id:"empyrean-gt",name:"EMPYREAN GT",scan:false,places:[]}];
     core.garage={
